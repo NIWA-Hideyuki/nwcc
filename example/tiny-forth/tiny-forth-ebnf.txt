@@ -1,0 +1,129 @@
+tiny-forth 拡張バッカス記法 (EBNF)
+==================================
+
+対象実装: example/tiny-forth (tiny-forth.n / tf_runtime.c 準拠)
+
+tiny-forth はインタプリタです。tiny-forth.n の EBNF 規則から nwcc が
+再帰下降パーサを生成し、各規則の </ ... /> アクションが実行ノード (AST) を
+組み立てます。TfMain がそのツリーを走査して実行します。
+
+実装との対応: tiny-forth.n の規則名は C 識別子のためアンダースコア表記
+(word_definition, if_statement, ...)。
+
+語は空白類文字 (space, tab, CR, LF) で区切られる。
+"( ... )" はコメント。"[ ... ]" の外側では語の間や行の途中に置ける。
+"[ ... ]" の中では "(" は式の括弧で、コメントにならない。
+コメントは ")" まで読み飛ばし、ネストはできない。
+
+
+プログラムとユニット
+--------------------
+
+program         = { unit } ;
+
+unit            = TfPeek                       (* 現在の語をdispatch *)
+                ;
+
+word_definition = ":" word_name { token } ";" ;
+declaration     = ( "variable" | "constant" ) word_name ;
+expression      = "[" arithmetic_expression "]" ;
+invocation      = token ;
+
+
+トークン
+--------
+
+token           = word_name
+                | number_literal
+                | string_literal
+                | expression
+                | if_statement
+                | begin_block
+                | do_loop ;
+
+word_name       = identifier | symbol_word ;
+
+identifier      = letter { letter | digit | "_" } ;
+letter          = "A" ... "Z" | "a" ... "z" ;
+digit           = "0" ... "9" ;
+
+symbol-word     = "+" | "-" | "*" | "/" | "." | "<" | ">" | "="
+                | "<>" | "<=" | ">=" | "@" | "!" | "+!"
+                | "1+" | "1-" | "2*" | "2/" | "/mod"
+                | "?dup" | "?do" | ".s"
+                | "0=" | "0<>" | "0<" | "0>"
+                | ":" | ";" | "[" | "]" ;
+
+number_literal  = [ sign ] digits [ "." [ digits ] ] [ exponent ] ;
+sign            = "+" | "-" ;
+exponent        = ( "e" | "E" ) [ sign ] digits ;
+digits          = digit { digit } ;
+
+string_literal  = '"' { string_char } '"'
+                | ".\"" { string_char } '"'      (* .\" で始まる出力文字列 *)
+                | "s\"" { string_char } '"' ;    (* s\" で始まる文字列 *)
+string_char     = 任意の1文字 | "\" 任意の1文字 ; (* エスケープは文字として保持 *)
+
+
+制御構文
+--------
+
+if_statement    = "if" { token } [ "else" { token } ] "fi" ;
+begin_block     = "begin" { token }
+                  ( "again"
+                  | "until"
+                  | "while" { token } "repeat" ) ;
+do_loop         = ( "do" | "?do" ) { token } ( "loop" | "+loop" ) ;
+
+
+算術式 ([ ... ] の中)
+---------------------
+
+arithmetic_expression = logic_or ;
+
+logic_or        = logic_and { "or" logic_and } ;
+logic_and       = comparison { "and" comparison } ;
+comparison      = additive [ compare_operator additive ] ;
+compare_operator = "<" | ">" | "<=" | ">=" | "=" | "<>" ;
+additive        = term { ( "+" | "-" ) term } ;
+term            = unary { ( "*" | "/" ) unary } ;
+unary           = [ "+" | "-" | "not" ] primary ;
+primary         = number_literal
+                | variable_name
+                | "(" arithmetic_expression ")" ;
+variable_name   = identifier ;   (* "variable" で宣言した名前 *)
+
+
+語彙 (実装のプリミティブ)
+--------------------------
+
+算術:     + - * / negate abs min max 1+ 1- 2* 2/ mod /mod sqrt
+比較:     = <> < > <= >= 0= 0<> 0< 0>
+論理:     and or xor invert not
+スタック: dup drop swap over rot nip tuck 2dup 2drop 2swap ?dup .s
+メモリ:   @ ! +!
+出力:     . emit cr space spaces type
+入力:     key key?
+制御:     if else fi begin again until while repeat
+          do ?do loop +loop leave i j exit recurse
+定義:     : ; variable constant
+REPL:     .s でスタックを確認
+
+
+解釈メモ
+--------
+
+- ワード名は大文字小文字を区別する。プリミティブは小文字で登録。
+- ":" / "variable" / "constant" の後ろの名前は identifier (記号ワードは不可)。
+- "[ ]" の内側は空白区切りのトークン列で、式として評価される。
+- "[ ]" 内の符号は unary が受け持つ ("[ -3 ]")。"[ ]" の外の数値トークンは
+  "[ sign ]" 込み ("-3")。
+- "[ ]" の外では + - * / はポストフィックスワード、"[ ]" の中では中置演算子。
+- 文字列リテラルは "\" (バックスラッシュ + 1文字) をエスケープとして解釈する
+  (\n \t \r \\ \")。.\" と s\" の文字列は末尾の '"' と改行が除かれる。
+- "variable" は 0 初期化の宣言。"constant" はスタックから値を取る。
+- "if" は "fi" で終端 ("then" は使わない)。
+- 実装に存在しないワード (here / allot / cells / cell+ / fill / erase)
+  は未定義ワードエラーになる。
+- 実行時エラーは行単位で回復する (エラー後はその行を読み飛ばす)。
+- REPL は引数なしで起動。": ... ;" が閉じるまで入力を継続する。

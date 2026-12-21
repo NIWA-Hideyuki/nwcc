@@ -1,0 +1,95 @@
+</
+/*
+ * tiny-forth.n - tiny-forth インタプリタ (nwcc example)
+ *
+ * nwcc の EBNF 規則から再帰下降パーサを生成し、tf_runtime.c の
+ * 解釈実行ルーチンを呼び出します。各 </ ... /> アクションは
+ * 実行ノード (AST) を組み立て、TfMain がツリー走査で実行します。
+ *
+ *   ./tiny-forth            # REPL (標準入力から対話的に実行)
+ *   ./tiny-forth x.4th      # ファイルを実行
+ */
+int program(void);
+int word_definition(void);
+int declaration(void);
+int token(void);
+#include "tf_runtime.h"
+/>
+Suffix 4th;
+Syntax Main;
+
+/* エントリ: ランタイムが REPL/ファイルのループと program() の呼び出しを行う */
+Main = </ TfMain(); /> ;
+
+/* プログラム = ユニットの並び。各規則が実行ノードを組み立てる。 */
+
+program = { unit } ;
+
+unit = TfPeek 				</ TfUnit(); /> ;
+
+word_definition = TfColon word_name 	</ TfBeginWord(); />
+	{ token } TfSemi 		</ TfEndWord(); /> ;
+
+declaration = TfVariable word_name 	</ TfVarNode(); />
+            | TfConstant word_name 	</ TfConstNode(); /> ;
+
+expression = TfLBracket 		</ /> 
+	arithmetic_expression TfRBracket </ TfExprEnd(); /> ;
+
+token = expression | if_statement | begin_block | do_loop | simple_token ;
+
+simple_token = TfNotTerminator 		</ TfWordNode(); /> ;
+
+word_name = 				</ ReadWordName(); /> ;
+
+if_statement = TfIf 			</ TfIfBegin(); />
+		{ token }
+               [ TfElse 		</ TfIfElse(); />
+		{ token } ]
+               TfFi 			</ TfIfEnd(); /> ;
+
+begin_block = TfBegin 			</ TfBeginBegin(); />
+		{ token }
+              ( TfAgain 		</ TfBeginEnd(0); />
+              | TfUntil 		</ TfBeginEnd(1); />
+              | TfWhile 		</ TfBeginWhile(); />
+		{ token } TfRepeat 	</ TfBeginEnd(2); /> ) ;
+
+do_loop = ( TfDo | TfQDo ) 		</ TfDoBegin(); /> 
+		{ token }
+          ( TfLoop 			</ TfDoEnd(); />
+          | TfPlusLoop 			</ TfDoEnd(); /> ) ;
+
+arithmetic_expression = logic_or ;
+
+logic_or = logic_and 			</ TfLeftSet(); />
+	{ TfOr 				</ TfOpSet(); /> 
+	logic_and 			</ TfCombine(); /> 
+	} 				</ TfLeftRestore(); /> ;
+
+logic_and = comparison 			</ TfLeftSet(); />
+	{ TfAnd 			</ TfOpSet(); /> 
+	comparison 			</ TfCombine(); /> 
+	} 				</ TfLeftRestore(); /> ;
+
+comparison = additive 			</ TfLeftSet(); />
+	[ TfCmpOp 			</ TfOpSet(); /> 
+	additive 			</ TfCombine(); /> 
+	] 				</ TfLeftRestore(); /> ;
+
+additive = term 			</ TfLeftSet(); />
+	{ TfAddOp 			</ TfOpSet(); /> 
+	term 				</ TfCombine(); /> 
+	} 				</ TfLeftRestore(); /> ;
+
+term = unary 				</ TfLeftSet(); />
+	{ TfMulOp 			</ TfOpSet(); /> 
+	unary 				</ TfCombine(); /> 
+	} 				</ TfLeftRestore(); /> ;
+
+unary = [ TfUnaryOp 			</ TfExprUnarySet(); /> 
+	] primary 			</ TfExprUnaryApply(); /> ;
+
+primary = TfNumber 			</ TfExprNum(); />
+        | TfIdent 			</ TfExprVar(); />
+        | TfLParen arithmetic_expression TfRParen ;

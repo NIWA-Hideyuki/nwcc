@@ -1,0 +1,128 @@
+(*
+ * tiny-scheme の構文（EBNF）
+ *
+ * 出典: ts_runtime.c（read_expr / read_list_tail / rd_skip_ws / ts_eval）
+ *   - リーダー: 行114-408
+ *   - 特殊形式: ts_eval 内のシンボル名マッチ（行471-844）
+ *   - 評価できる式の形は実際のパーサに一致させる。R7RS とは異なる点に注意。
+ *)
+
+(* ---------- 字句要素 ---------- *)
+
+ws          = { isspace の文字 } ;                (* スペース, タブ, 改行等 *)
+line-comment = ";" , 行末まで ;                    (* ; ... \n *)
+block-comment = "#|" , { 任意の文字 } , "|#" ;     (* 入れ子可 *)
+
+delimiter   = EOF | isspace | "(" | ")" | "\"" | "'" | "`"
+            | "," | ";" | "[" | "]" | "{" | "}" ;
+
+(* 区切り文字以外の連続。ただし "[ ]" "{" "}" は区切りとして扱われる *)
+atom-char   = 任意の文字 - delimiter ;
+atom        = atom-char, { atom-char } ;
+
+(* 記号。数字として解釈できる先頭(+,-,.,数字)でないか、strtod が
+   トークン全体を消費できる場合のみ数値になる *)
+symbol      = atom - number-literal ;
+
+(* strtod が全体を消費できるトークン。read_expr の maybe_num 判定に一致 *)
+number-literal = ( digit, { digit }                      (* 123       *)
+                 | ( ("." | "+." | "-.") , digit, {digit} )?  (* 小数部任意 *)
+                   )
+                 | "+" , atom
+                 | "-" , atom
+                 ;
+
+(* 文字列。"..." 内では \ でエスケープ。\x は必ず2桁の16進数を読む *)
+string      = "\"" , { string-char } , "\"" ;
+string-char = "\\" , escape | 任意の文字 - ("\"" | "\\") ;
+escape      = "n" | "t" | "r" | "\\" | "\"" | "0"
+            | "x" , hex-digit , hex-digit
+            | 任意の文字 ;                (* 未定義のエスケープは文字そのもの *)
+
+(* 文字リテラル。#\ の後に space/newline/tab/return という名前、1文字、
+   または #\x + 2桁16進数 *)
+char-literal = "#\\" , ( "space" | "newline" | "tab" | "return"
+                      | "x" , hex-digit , hex-digit
+                      | 任意の1文字 ) ;
+
+(* 真偽値 *)
+boolean     = "#t" | "#T" | "#f" | "#F" ;
+(* 注意: #t は次の文字を読まずに true を返すため、#tfoo は #t + シンボル foo *)
+
+(* ベクター *)
+vector      = "#(" , { datums } , ")" ;
+
+hex-digit   = digit | "a" | "b" | "c" | "d" | "e" | "f"
+                   | "A" | "B" | "C" | "D" | "E" | "F" ;
+digit       = "0" | "1" | ... | "9" ;
+
+(* ---------- データ（式） ---------- *)
+
+datum       = list | vector | string | char-literal | boolean
+            | number-literal | symbol ;
+list        = "(" , { datum } , ")"
+            | "(" , datum , { datum } , "." , datum , ")" ;   (* 点対 *)
+quote-form  = "'"  , datum             -> (quote datum)
+            | "`"  , datum             -> (quasiquote datum)
+            | ","  , datum             -> (unquote datum)
+            | ",@" , datum             -> (unquote-splicing datum) ;
+datum       = datum | quote-form ;     (* 再帰参照のための包含 *)
+
+(* ---------- 式（プログラム内で評価される形） ---------- *)
+
+expression  = datum ;
+
+(* 引数・本体・束縛などは「リストであればよい」という制約であり、
+   要素数や形の検査は評価時に ts_error で行われる *)
+
+application = "(" , operator , { operand } , ")" ;
+operator    = expression ;
+operand     = expression ;
+
+(* 特殊形式（op がシンボル名で分岐。構文は評価器のチェックに対応） *)
+
+special-form =
+      "(" "quote"          datum ")"
+    | "(" "quasiquote"     datum ")"
+    | "(" "unquote"        expression ")"
+    | "(" "unquote-splicing" expression ")"
+    | "(" "if"             expression expression [ expression ] ")"
+    | "(" "define"         symbol expression ")"
+    | "(" "define"         "(" symbol { symbol } [ "." symbol ] ")" { expression } ")"
+    | "(" "define"         "(" symbol "." symbol ")" { expression } ")"
+    | "(" "set!"           symbol expression ")"
+    | "(" "lambda"         formals { expression } ")"
+    | "(" "begin"          { expression } ")"
+    | "(" "let"            bindings { expression } ")"
+    | "(" "let"            symbol bindings { expression } ")"       (* 名前付き let *)
+    | "(" "let*"           bindings { expression } ")"
+    | "(" "letrec"         bindings { expression } ")"
+    | "(" "cond"           { cond-clause } ")"
+    | "(" "and"            { expression } ")"
+    | "(" "or"             { expression } ")"
+    | "(" "when"           expression { expression } ")"
+    | "(" "unless"         expression { expression } ")"
+    | "(" "case"           expression { case-clause } ")"
+    | "(" "delay"          expression ")"
+    | "(" "do"             do-bindings "(" expression { expression } ")" { expression } ")"
+    ;
+
+formals     = "(" { symbol } ")"                 (* 仮引数リスト *)
+            | "(" { symbol } "." symbol ")"      (* 残り引数を受ける仮引数 *)
+            | symbol ;                           (* すべてリストで受ける *)
+
+bindings    = "(" , { "(" symbol expression ")" } , ")" ;
+
+cond-clause = "(" expression { expression } ")"
+            | "(" expression "=>" expression ")"
+            | "(" "else" { expression } ")" ;
+
+case-clause = "(" datums { expression } ")"
+            | "(" "else" { expression } ")" ;
+datums      = datum , { datum } ;
+
+do-bindings = "(" , { "(" symbol expression [ expression ] ")" } , ")" ;
+
+(* ---------- トップレベル ---------- *)
+
+program    = { ws | line-comment | block-comment | expression } , EOF ;

@@ -1,0 +1,121 @@
+</
+/*
+ * tiny-basic.n - tiny-basic インタプリタ (nwcc example)
+ *
+ * nwcc の EBNF 規則から再帰下降パーサを生成し、basic_runtime.c の
+ * 解釈実行ルーチンを呼び出します。各 </ ... /> アクションが実行ノード
+ * (AST) を組み立て、BkMain がツリー走査で実行します。
+ *
+ *   ./tiny-basic            # REPL (標準入力から対話的に実行)
+ *   ./tiny-basic x.bas      # ファイルを実行
+ *
+ * 旧コンパイラ版は tiny-basic-compiler.n に保存してあります。
+ */
+#include "basic_runtime.h"
+/>
+Suffix bas;
+Syntax Main;
+
+/* エントリ: ランタイムが REPL/ファイルのループと program() の呼び出しを行う */
+Main = </ BkMain(); /> ;
+
+/* ===== プログラムと文 ===== */
+
+program = { statement } ;
+
+statement = rem_stmt
+          | end_stmt
+          | clr_stmt
+          | sleep_stmt
+          | dim_stmt
+          | if_stmt
+          | while_stmt
+          | for_stmt
+          | print_stmt
+          | input_stmt
+          | assign_stmt ;
+
+rem_stmt = BkRem ;
+end_stmt = BkEnd ;
+clr_stmt = BkClr </ BkClrStmt(); /> ;
+sleep_stmt = BkSleep expr </ BkSleepEnd(); /> ;
+
+block = { statement } ;
+
+/* ===== 宣言・入出力・代入 ===== */
+
+dim_stmt = BkDim dim_entry { BkPrintComma dim_entry } ;
+
+dim_entry = BkIdentAny </ BkDimName(); />
+            BkOpenParen </ BkDimOpen(); />
+            expr </ BkExprIndex(); />
+            { BkComma expr </ BkExprIndex(); /> }
+            BkCloseParen </ BkDimClose(); /> ;
+
+print_stmt = BkPrint </ BkPrintStart(); />
+             [ expr </ BkPrintItem(); />
+               { ( BkPrintComma </ BkPrintSep(1); />
+                 | BkSemi      </ BkPrintSep(0); /> )
+                 [ expr </ BkPrintItem(); /> ]
+               }
+             ]
+             </ BkPrintEnd(); /> ;
+
+input_stmt = BkInput BkIdentAny </ BkInputEnd(); /> ;
+
+assign_stmt = BkAssignTarget </ BkTargetName(); />
+              [ BkOpenParen </ BkTargetArrayBegin(); />
+                expr </ BkExprIndex(); />
+                { BkComma expr </ BkExprIndex(); /> }
+                BkCloseParen </ BkTargetArrayEnd(); />
+              ]
+              BkAssign expr </ BkAssignEnd(); /> ;
+
+/* ===== 制御構文 ===== */
+
+if_stmt = BkIf </ BkIfBegin(); /> expr </ BkIfCond(); /> BkThen </ BkIfThen(); /> block
+          [ BkElse </ BkIfElse(); /> block ]
+          BkEndIf </ BkIfEnd(); /> ;
+
+while_stmt = BkWhile </ BkWhileBegin(); /> expr </ BkWhileCond(); /> block
+             BkWend </ BkWhileEnd(); /> ;
+
+for_stmt = BkFor </ BkForBegin(); /> BkIdentAny </ BkForVar(); />
+           BkAssign expr </ BkForStart(); />
+           BkTo expr </ BkForLimit(); />
+           [ BkStep expr </ BkForStep(); /> ]
+           block
+           [ BkNext [ BkIdentAny ] ]
+           </ BkForEnd(); /> ;
+
+/* ===== 式 (動的型: 数値 / 文字列) ===== */
+
+expr     = cmp_expr ;
+
+cmp_expr = add_expr </ BkLeftSet(); />
+           [ BkCmpOp </ BkOpSet(); /> add_expr </ BkCombine(); /> ]
+           </ BkLeftRestore(); /> ;
+
+add_expr = mul_expr </ BkLeftSet(); />
+           { BkAddOp </ BkOpSet(); /> mul_expr </ BkCombine(); /> }
+           </ BkLeftRestore(); /> ;
+
+mul_expr = unary </ BkLeftSet(); />
+           { BkMulOp </ BkOpSet(); /> unary </ BkCombine(); /> }
+           </ BkLeftRestore(); /> ;
+
+unary    = BkUnaryStart [ BkUnaryOp </ BkUnarySet(); /> ]
+           primary </ BkUnaryApply(); /> ;
+
+primary  = BkNumber </ BkExprNum(); />
+         | BkString </ BkExprStr(); />
+         | BkRnd </ BkExprRnd(); />
+         | BkInkey </ BkExprInkey(); />
+         | BkIdentAny </ BkExprName(); />
+           [ BkOpenParen </ BkExprArrayBegin(); />
+             expr </ BkExprIndex(); />
+             { BkComma expr </ BkExprIndex(); /> }
+             BkCloseParen </ BkExprArrayEnd(); />
+           ]
+           </ BkExprFinishName(); />
+         | BkOpenParen expr BkCloseParen ;

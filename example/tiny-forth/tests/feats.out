@@ -1,0 +1,9 @@
+1
+
+1
+
+ color: [31mRED[0m
+ before clr
+[2J[H after clr
+ before sleep
+ after sleep
