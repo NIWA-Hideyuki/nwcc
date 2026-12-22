@@ -24,36 +24,30 @@ Main = </ TsMain(); /> ;
  *                | boolean | number | symbol ;
  *   quote-form   = ("'" | "`" | "," | ",@") datum ;
  *   vector       = "#(" { datum } ")" ;
- *   list         = "(" { datum } ["." datum] ")" ;
+ *   list         = "(" { datum } [ "." datum ] ")" ;
  * ============================================================ */
 
 /* プログラム = データ式の並び。各データ式を読み取り、その場で評価する。 */
-Program = { datum 				</ TsEvalTop(); /> 
-	} ;
+Program = { datum				</ TsEvalTop(); /> } ;
 
 /* データ式 */
 datum = quote_form | scheme_vector | scheme_list | string_lit
       | char_lit | boolean_lit | number_lit | symbol_lit ;
 
 /* 引用: ' -> quote, ` -> quasiquote, , -> unquote, ,@ -> unquote-splicing */
-quote_form = TsQuotePrefix 			</ TsQuoteBegin(); />
-             datum 				</ TsQuoteEnd(); /> 
-		;
+quote_form = TsQuotePrefix			</ TsQuoteBegin(); />
+             datum				</ TsQuoteEnd(); /> ;
 
 /* ベクタ: #( ... ) */
-scheme_vector = TsVecBegin 			</ TsVecBeginNode(); />
-                { TsVecItemStart datum 		</ TsVecAdd(); /> }
-                TsRParen 			</ TsVecEnd(); /> 
-		;
+scheme_vector = TsVecBegin			</ TsVecBeginNode(); />
+                { TsVecItemStart datum		</ TsVecAdd(); /> }
+                TsRParen			</ TsVecEnd(); /> ;
 
 /* リスト: ( ... ) と点対 ( a . b ) */
-scheme_list = TsLParen 				</ TsListBegin(); />
-              { TsItemStart datum 		</ TsListAdd(); /> 
-		}
-              [ TsDot datum 			</ TsListDot(); /> 
-		]
-              TsRParen 				</ TsListEnd(); /> 
-		;
+scheme_list = TsLParen				</ TsListBegin(); />
+              { TsItemStart datum		</ TsListAdd(); /> }
+              [ TsDot datum			</ TsListDot(); /> ]
+              TsRParen				</ TsListEnd(); /> ;
 
 /* 字句要素 (トークンマッチャが Val* を組み立てる) */
 string_lit  = TsString ;

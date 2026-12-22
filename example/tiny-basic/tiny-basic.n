@@ -37,8 +37,8 @@ statement = rem_stmt
 
 rem_stmt = BkRem ;
 end_stmt = BkEnd ;
-clr_stmt = BkClr </ BkClrStmt(); /> ;
-sleep_stmt = BkSleep expr </ BkSleepEnd(); /> ;
+clr_stmt = BkClr			</ BkClrStmt(); /> ;
+sleep_stmt = BkSleep expr		</ BkSleepEnd(); /> ;
 
 block = { statement } ;
 
@@ -46,76 +46,86 @@ block = { statement } ;
 
 dim_stmt = BkDim dim_entry { BkPrintComma dim_entry } ;
 
-dim_entry = BkIdentAny </ BkDimName(); />
-            BkOpenParen </ BkDimOpen(); />
-            expr </ BkExprIndex(); />
-            { BkComma expr </ BkExprIndex(); /> }
-            BkCloseParen </ BkDimClose(); /> ;
+dim_entry = BkIdentAny			</ BkDimName(); />
+            BkOpenParen			</ BkDimOpen(); />
+            expr			</ BkExprIndex(); />
+            { BkComma expr		</ BkExprIndex(); /> }
+            BkCloseParen		</ BkDimClose(); /> ;
 
-print_stmt = BkPrint </ BkPrintStart(); />
-             [ expr </ BkPrintItem(); />
-               { ( BkPrintComma </ BkPrintSep(1); />
-                 | BkSemi      </ BkPrintSep(0); /> )
-                 [ expr </ BkPrintItem(); /> ]
+print_stmt = BkPrint			</ BkPrintStart(); />
+             [ expr			</ BkPrintItem(); />
+               { ( BkPrintComma		</ BkPrintSep(1); />
+                 | BkSemi		</ BkPrintSep(0); /> )
+                 [ expr			</ BkPrintItem(); /> ]
                }
              ]
-             </ BkPrintEnd(); /> ;
+					</ BkPrintEnd(); /> ;
 
-input_stmt = BkInput BkIdentAny </ BkInputEnd(); /> ;
+input_stmt = BkInput BkIdentAny		</ BkInputEnd(); /> ;
 
-assign_stmt = BkAssignTarget </ BkTargetName(); />
-              [ BkOpenParen </ BkTargetArrayBegin(); />
-                expr </ BkExprIndex(); />
-                { BkComma expr </ BkExprIndex(); /> }
-                BkCloseParen </ BkTargetArrayEnd(); />
+assign_stmt = BkAssignTarget		</ BkTargetName(); />
+              [ BkOpenParen		</ BkTargetArrayBegin(); />
+                expr			</ BkExprIndex(); />
+                { BkComma expr		</ BkExprIndex(); /> }
+                BkCloseParen		</ BkTargetArrayEnd(); />
               ]
-              BkAssign expr </ BkAssignEnd(); /> ;
+              BkAssign expr		</ BkAssignEnd(); /> ;
 
 /* ===== 制御構文 ===== */
 
-if_stmt = BkIf </ BkIfBegin(); /> expr </ BkIfCond(); /> BkThen </ BkIfThen(); /> block
-          [ BkElse </ BkIfElse(); /> block ]
-          BkEndIf </ BkIfEnd(); /> ;
+if_stmt = BkIf				</ BkIfBegin(); />
+          expr				</ BkIfCond(); />
+          BkThen			</ BkIfThen(); />
+          block
+          [ BkElse			</ BkIfElse(); />
+            block ]
+          BkEndIf			</ BkIfEnd(); /> ;
 
-while_stmt = BkWhile </ BkWhileBegin(); /> expr </ BkWhileCond(); /> block
-             BkWend </ BkWhileEnd(); /> ;
+while_stmt = BkWhile			</ BkWhileBegin(); />
+             expr			</ BkWhileCond(); />
+             block
+             BkWend			</ BkWhileEnd(); /> ;
 
-for_stmt = BkFor </ BkForBegin(); /> BkIdentAny </ BkForVar(); />
-           BkAssign expr </ BkForStart(); />
-           BkTo expr </ BkForLimit(); />
-           [ BkStep expr </ BkForStep(); /> ]
+for_stmt = BkFor			</ BkForBegin(); />
+           BkIdentAny			</ BkForVar(); />
+           BkAssign expr		</ BkForStart(); />
+           BkTo expr			</ BkForLimit(); />
+           [ BkStep expr		</ BkForStep(); /> ]
            block
            [ BkNext [ BkIdentAny ] ]
-           </ BkForEnd(); /> ;
+					</ BkForEnd(); /> ;
 
 /* ===== 式 (動的型: 数値 / 文字列) ===== */
 
 expr     = cmp_expr ;
 
-cmp_expr = add_expr </ BkLeftSet(); />
-           [ BkCmpOp </ BkOpSet(); /> add_expr </ BkCombine(); /> ]
-           </ BkLeftRestore(); /> ;
+cmp_expr = add_expr			</ BkLeftSet(); />
+           [ BkCmpOp			</ BkOpSet(); />
+             add_expr			</ BkCombine(); /> ]
+					</ BkLeftRestore(); /> ;
 
-add_expr = mul_expr </ BkLeftSet(); />
-           { BkAddOp </ BkOpSet(); /> mul_expr </ BkCombine(); /> }
-           </ BkLeftRestore(); /> ;
+add_expr = mul_expr			</ BkLeftSet(); />
+           { BkAddOp			</ BkOpSet(); />
+             mul_expr			</ BkCombine(); /> }
+					</ BkLeftRestore(); /> ;
 
-mul_expr = unary </ BkLeftSet(); />
-           { BkMulOp </ BkOpSet(); /> unary </ BkCombine(); /> }
-           </ BkLeftRestore(); /> ;
+mul_expr = unary			</ BkLeftSet(); />
+           { BkMulOp			</ BkOpSet(); />
+             unary			</ BkCombine(); /> }
+					</ BkLeftRestore(); /> ;
 
-unary    = BkUnaryStart [ BkUnaryOp </ BkUnarySet(); /> ]
-           primary </ BkUnaryApply(); /> ;
+unary    = BkUnaryStart [ BkUnaryOp	</ BkUnarySet(); /> ]
+           primary			</ BkUnaryApply(); /> ;
 
-primary  = BkNumber </ BkExprNum(); />
-         | BkString </ BkExprStr(); />
-         | BkRnd </ BkExprRnd(); />
-         | BkInkey </ BkExprInkey(); />
-         | BkIdentAny </ BkExprName(); />
-           [ BkOpenParen </ BkExprArrayBegin(); />
-             expr </ BkExprIndex(); />
-             { BkComma expr </ BkExprIndex(); /> }
-             BkCloseParen </ BkExprArrayEnd(); />
+primary  = BkNumber			</ BkExprNum(); />
+         | BkString			</ BkExprStr(); />
+         | BkRnd			</ BkExprRnd(); />
+         | BkInkey			</ BkExprInkey(); />
+         | BkIdentAny			</ BkExprName(); />
+           [ BkOpenParen		</ BkExprArrayBegin(); />
+             expr			</ BkExprIndex(); />
+             { BkComma expr		</ BkExprIndex(); /> }
+             BkCloseParen		</ BkExprArrayEnd(); />
            ]
-           </ BkExprFinishName(); />
+					</ BkExprFinishName(); />
          | BkOpenParen expr BkCloseParen ;

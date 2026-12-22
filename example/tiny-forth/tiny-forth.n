@@ -25,71 +25,74 @@ Main = </ TfMain(); /> ;
 
 program = { unit } ;
 
-unit = TfPeek 				</ TfUnit(); /> ;
+unit = TfPeek					</ TfUnit(); /> ;
 
-word_definition = TfColon word_name 	</ TfBeginWord(); />
-	{ token } TfSemi 		</ TfEndWord(); /> ;
+word_definition = TfColon word_name		</ TfBeginWord(); />
+                  { token }
+                  TfSemi			</ TfEndWord(); /> ;
 
-declaration = TfVariable word_name 	</ TfVarNode(); />
-            | TfConstant word_name 	</ TfConstNode(); /> ;
+declaration = TfVariable word_name		</ TfVarNode(); />
+            | TfConstant word_name		</ TfConstNode(); /> ;
 
-expression = TfLBracket 		</ /> 
-	arithmetic_expression TfRBracket </ TfExprEnd(); /> ;
+expression = TfLBracket				</ />
+             arithmetic_expression
+             TfRBracket				</ TfExprEnd(); /> ;
 
 token = expression | if_statement | begin_block | do_loop | simple_token ;
 
-simple_token = TfNotTerminator 		</ TfWordNode(); /> ;
+simple_token = TfNotTerminator			</ TfWordNode(); /> ;
 
-word_name = 				</ ReadWordName(); /> ;
+word_name =					</ ReadWordName(); /> ;
 
-if_statement = TfIf 			</ TfIfBegin(); />
-		{ token }
-               [ TfElse 		</ TfIfElse(); />
-		{ token } ]
-               TfFi 			</ TfIfEnd(); /> ;
+if_statement = TfIf				</ TfIfBegin(); />
+               { token }
+               [ TfElse				</ TfIfElse(); />
+                 { token } ]
+               TfFi				</ TfIfEnd(); /> ;
 
-begin_block = TfBegin 			</ TfBeginBegin(); />
-		{ token }
-              ( TfAgain 		</ TfBeginEnd(0); />
-              | TfUntil 		</ TfBeginEnd(1); />
-              | TfWhile 		</ TfBeginWhile(); />
-		{ token } TfRepeat 	</ TfBeginEnd(2); /> ) ;
+begin_block = TfBegin				</ TfBeginBegin(); />
+              { token }
+              ( TfAgain				</ TfBeginEnd(0); />
+              | TfUntil				</ TfBeginEnd(1); />
+              | TfWhile				</ TfBeginWhile(); />
+                { token }
+                TfRepeat			</ TfBeginEnd(2); /> ) ;
 
-do_loop = ( TfDo | TfQDo ) 		</ TfDoBegin(); /> 
-		{ token }
-          ( TfLoop 			</ TfDoEnd(); />
-          | TfPlusLoop 			</ TfDoEnd(); /> ) ;
+do_loop = ( TfDo | TfQDo )			</ TfDoBegin(); />
+          { token }
+          ( TfLoop				</ TfDoEnd(); />
+          | TfPlusLoop				</ TfDoEnd(); /> ) ;
 
 arithmetic_expression = logic_or ;
 
-logic_or = logic_and 			</ TfLeftSet(); />
-	{ TfOr 				</ TfOpSet(); /> 
-	logic_and 			</ TfCombine(); /> 
-	} 				</ TfLeftRestore(); /> ;
+logic_or = logic_and				</ TfLeftSet(); />
+           { TfOr				</ TfOpSet(); />
+             logic_and				</ TfCombine(); />
+           }					</ TfLeftRestore(); /> ;
 
-logic_and = comparison 			</ TfLeftSet(); />
-	{ TfAnd 			</ TfOpSet(); /> 
-	comparison 			</ TfCombine(); /> 
-	} 				</ TfLeftRestore(); /> ;
+logic_and = comparison				</ TfLeftSet(); />
+            { TfAnd				</ TfOpSet(); />
+              comparison			</ TfCombine(); />
+            }					</ TfLeftRestore(); /> ;
 
-comparison = additive 			</ TfLeftSet(); />
-	[ TfCmpOp 			</ TfOpSet(); /> 
-	additive 			</ TfCombine(); /> 
-	] 				</ TfLeftRestore(); /> ;
+comparison = additive				</ TfLeftSet(); />
+             [ TfCmpOp				</ TfOpSet(); />
+               additive				</ TfCombine(); /> ]
+						</ TfLeftRestore(); /> ;
 
-additive = term 			</ TfLeftSet(); />
-	{ TfAddOp 			</ TfOpSet(); /> 
-	term 				</ TfCombine(); /> 
-	} 				</ TfLeftRestore(); /> ;
+additive = term					</ TfLeftSet(); />
+           { TfAddOp				</ TfOpSet(); />
+             term				</ TfCombine(); /> }
+						</ TfLeftRestore(); /> ;
 
-term = unary 				</ TfLeftSet(); />
-	{ TfMulOp 			</ TfOpSet(); /> 
-	unary 				</ TfCombine(); /> 
-	} 				</ TfLeftRestore(); /> ;
+term = unary					</ TfLeftSet(); />
+       { TfMulOp				</ TfOpSet(); />
+         unary					</ TfCombine(); /> }
+						</ TfLeftRestore(); /> ;
 
-unary = [ TfUnaryOp 			</ TfExprUnarySet(); /> 
-	] primary 			</ TfExprUnaryApply(); /> ;
+unary = [ TfUnaryOp				</ TfExprUnarySet(); /> ]
+        primary					</ TfExprUnaryApply(); /> ;
 
-primary = TfNumber 			</ TfExprNum(); />
-        | TfIdent 			</ TfExprVar(); />
+primary = TfNumber				</ TfExprNum(); />
+        | TfIdent				</ TfExprVar(); />
         | TfLParen arithmetic_expression TfRParen ;
