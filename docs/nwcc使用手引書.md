@@ -597,6 +597,49 @@ int main(void) {
 7
 ```
 
+### 6.3 共通言語部品 `nwcclex.n`
+
+`nwcclex.n` から生成される `nwcclex.c` には、言語作成で繰り返し使う部品があらかじめ入っています。生成パーサは `nwcclex.o` をリンクするだけで、これらを EBNF とアクションから直接使えます。
+
+- **式文法 `NwccExpr`**: 利用側の文法に `expr = NwccExpr ;` と書くだけで、優先順位付きの式 (`||`/`or`, `&&`/`and`, 比較, `+ -`, `* / % div mod`, 単項 `+ - ! not`, 括弧) を解析できます。数値・識別子 (変数)・`true`/`false` に対応し、式木を `NwccExprRoot()`、評価値を `NwccExprEvalRoot(&err)` で取得します。変数は `NwccExprVarSet` / `NwccExprVarGet` / `NwccExprVarsClear` で管理します。
+- **キーワードと演算子の照合**: `NwccKeyword("if")` は大小文字を無視してキーワードを消費し、`NwccKeywordPeek` は位置を変えずに調べます。`NwccOpMatch(ops)` は `NULL` 終端の配列から最長の演算子を選び `TOKEN` に入れます。
+- **ファイル/REPL ドライバ**: `NwccRunSource(&hooks)` がファイル一括実行と REPL の行蓄積ループを共通化します。`hooks.need_more` で継続行を判定し、`hooks.run` でバッファを解析・実行します。
+- **端末・乱数**: `NwccTermRaw` / `NwccTermRestore` / `NwccInkey` / `NwccSleep` / `NwccClrScreen` / `NwccRandom`。
+
+次は「`IF` を大小無視で読み、変数 `ans` を含む式を評価する」最小例です。
+
+```c
+</
+static int IfKeyword(void) { return NwccKeyword("if"); }
+static int InitVar(void) { NwccExprVarSet("ans", 2.0); return 0; }
+/>
+Target C;
+Suffix ex;
+Syntax Main;
+Main = InitVar IfKeyword NwccExpr </
+    int err = 0; double v = NwccExprEvalRoot(&err);
+    if (err) ErrorStop("evaluation failed");
+    fprintf(pr, "ans * 3 + 1 = %g\n", v);
+/> Eof ;
+```
+
+`sample.n` として保存し、ビルドして実行します。
+
+```sh
+$NWCC_ROOT/nwcc sample.n
+cc -std=c99 -I "$NWCC_ROOT" -o sample sample.c "$NWCC_ROOT/nwcclex.c"
+printf 'IF ans * 3 + 1' > x.ex
+./sample x.ex
+```
+
+実際の出力:
+
+```text
+ans * 3 + 1 = 7
+```
+
+`NwccExpr` は数値式専用です。文字列値や言語固有の組み込み関数まで扱いたい場合は、例題 (`tiny-basic.n` や `tiny-forth.n`) のように自前の式規則を書くか、`NwccExprPrimary` などを参考に拡張してください。
+
 ---
 
 ## 7. エラーのトラブルシューティング
@@ -715,7 +758,7 @@ ok   nwcc_rt.h arena, AST, REPL and precedence helpers
 ```text
 nwcc/
 ├── nwcc.n              # nwcc 自身の文法（生成器）
-├── nwcclex.n           # 字句解析・実行時ライブラリの生成元
+├── nwcclex.n           # 字句解析・実行時ライブラリ + 共通言語部品 (NwccExpr など) の生成元
 ├── nwcc.c / nwcclex.c  # 生成済み C++ コード（自己ホスト）
 ├── nwcc.h / nwcclex.h  # 実行時ヘッダ
 ├── nwcc_rt.h           # 再利用ランタイム（アリーナ・AST・式評価など）

@@ -906,5 +906,159 @@ else
     fail "compile nwcc_rt.h test" "$(detail "$D/cc.log")"
 fi
 
+D="$TMP/commonrt"
+mkdir -p "$D"
+cat >"$D/t.c" <<'EOF'
+#include <stdio.h>
+#include <string.h>
+#include "nwcc.h"
+#include "nwcclex.h"
+static char captured[256];
+static void h_run(char* b, size_t n, void* ud) {
+    (void)ud;
+    if (n >= sizeof(captured)) n = sizeof(captured) - 1;
+    memcpy(captured, b, n);
+    captured[n] = '\0';
+}
+int main(void) {
+    FILE* f = tmpfile();
+    const char* ops1[] = { "<", "<=", "==", "=", NULL };
+    const char* ops2[] = { "=", "==", "<=", NULL };
+    NwccSourceHooks h;
+    double r;
+
+    fputs("  iF (x)\n <= 7", f);
+    rewind(f);
+    RdFp = f;
+    if (NwccKeywordPeek("if") != 0) return 1;
+    if (NwccKeyword("IF") != 0) return 2;
+    if (strcmp(TOKEN, "IF") != 0) return 3;
+    if (NwccKeyword("ifx") == 0) return 4;
+    if (COMP("(") != 0) return 5;
+    if (NwccKeyword("x") != 0) return 6;
+    if (COMP(")") != 0) return 7;
+    if (NwccOpMatch(ops1) != 0) return 8;
+    if (strcmp(TOKEN, "<=") != 0) return 9;
+    if (NwccOpPeek(ops2) == 0) return 10;
+    if (COMP("7") != 0) return 11;
+    fclose(f);
+
+    f = tmpfile();
+    fputs("  == 9", f);
+    rewind(f);
+    RdFp = f;
+    if (NwccOpMatch(ops2) != 0) return 12;
+    if (strcmp(TOKEN, "==") != 0) return 13;
+    fclose(f);
+
+    f = tmpfile();
+    fputs("abc", f);
+    rewind(f);
+    RdFp = f;
+    memset(&h, 0, sizeof(h));
+    h.run = h_run;
+    NwccRunSource(&h);
+    if (strcmp(captured, "abc") != 0) return 14;
+
+    NwccExprVarSet("y", 4.0);
+    if (!NwccExprVarGet("y", &r) || r != 4.0) return 15;
+    NwccExprVarsClear();
+    if (NwccExprVarGet("y", &r)) return 16;
+    r = NwccRandom();
+    if (!(r >= 0.0 && r < 1.0)) return 17;
+    NwccSleep(0.0);
+    printf("COMMON OK\n");
+    return 0;
+}
+EOF
+if "${CC:-gcc}" -std=c99 -I "$ROOT" -o "$D/t" "$D/t.c" "$ROOT/nwcclex.c" >"$D/cc.log" 2>&1; then
+    if (cd "$D" && timeout 10 ./t) >"$D/run.log" 2>&1 \
+            && grep -q 'COMMON OK' "$D/run.log"; then
+        pass "nwcclex common keyword/op/RunSource/variable helpers"
+    else
+        fail "nwcclex common helpers" "$(detail "$D/run.log")"
+    fi
+else
+    fail "compile nwcclex common helper test" "$(detail "$D/cc.log")"
+fi
+
+D="$TMP/nwccexpr"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+Target C;
+Suffix in;
+Syntax Main;
+Main = </ NwccExprVarSet("x", 10.0); />
+       NwccExpr
+       </ int err = 0; double v = NwccExprEvalRoot(&err);
+          if (err) ErrorStop("expression evaluation failed");
+          fprintf(pr, "%g\n", v); />
+       Eof ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    ok_all=1
+    for spec in "1 + 2 * 3|7" "(1+2)*3|9" "x * 2 - 4|16" "-2 * -3|6" \
+                "1 < 2 && 3 >= 3|1" "7 mod 3|1" "10 / 4|2.5" \
+                "true + false|1" "1 or 0|1" "2 <> 3|1"; do
+        e=${spec%|*}
+        want=${spec#*|}
+        printf '%s' "$e" >"$D/x.in"
+        got=$(cd "$D" && timeout 10 ./parser x.in 2>&1)
+        if [ "$got" != "$want" ]; then
+            ok_all=0
+            break
+        fi
+    done
+    if [ "$ok_all" -eq 1 ]; then
+        pass "reusable NwccExpr grammar builds and evaluates expressions"
+    else
+        fail "reusable NwccExpr grammar builds and evaluates expressions" "$e => $got (want $want)"
+    fi
+else
+    fail "compile NwccExpr grammar parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
+D="$TMP/runsource"
+mkdir -p "$D"
+cat >"$D/g.n" <<'EOF'
+</
+static int rs_more(const char* b, size_t n, void* ud) {
+    size_t i; int depth = 0; (void)ud;
+    for (i = 0; i < n; i++) {
+        if (b[i] == '{') depth++;
+        else if (b[i] == '}' && depth > 0) depth--;
+    }
+    return depth > 0;
+}
+static void rs_run(char* b, size_t n, void* ud) {
+    (void)ud;
+    printf("<%.*s>", (int)n, b);
+}
+static void RsMain(void) {
+    NwccSourceHooks h;
+    memset(&h, 0, sizeof(h));
+    h.need_more = rs_more;
+    h.run = rs_run;
+    NwccRunSource(&h);
+}
+/>
+Target C;
+Suffix in;
+Syntax Main;
+Main = </ RsMain(); /> ;
+EOF
+if gen_in "$D" g.n >"$D/nw.log" 2>&1 && compile_parser "$D"; then
+    printf 'a\n{\nb}\nc\n' >"$D/in.txt"
+    printf '<a\n><{\nb}\n><c\n>\n' >"$D/want.txt"
+    if (cd "$D" && timeout 10 ./parser < in.txt) >"$D/out.txt" 2>&1 \
+            && cmp -s "$D/want.txt" "$D/out.txt"; then
+        pass "NwccRunSource handles REPL continuation lines"
+    else
+        fail "NwccRunSource handles REPL continuation lines" "$(detail "$D/out.txt")"
+    fi
+else
+    fail "compile NwccRunSource parser" "$(detail "$D/nw.log") $(detail "$D/cc.log")"
+fi
+
 printf -- '-----\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

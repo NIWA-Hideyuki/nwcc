@@ -313,6 +313,16 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 
 ヘッダ `nwcclex.h` には `J`, `JA` も宣言されていますが、提供される実行時ライブラリには実装が含まれません。使用する場合は利用者側で実装する必要があります。`CSTRINGS` は実装済みです。
 
+### 5.1 共通式文法 (`nwcclex.n` 提供)
+
+`nwcclex.n` から生成される `nwcclex.c` には、例題から抽出した再利用可能な非終端があります。利用側の文法で `expr = NwccExpr ;` と書くだけで、優先順位付きの式を解析できます。
+
+- 非終端: `NwccExpr` (`NwccExprOr` → `NwccExprAnd` → `NwccExprCmp` → `NwccExprAdd` → `NwccExprMul` → `NwccExprUnary` → `NwccExprPrimary`)。演算子の規則 `NwccExprOrOp`, `NwccExprAndOp`, `NwccExprCmpOp`, `NwccExprAddOp`, `NwccExprMulOp`, `NwccExprUnaryOp` も単独で再利用できます。
+- 演算子の優先順位: `||`/`or` < `&&`/`and` < `<= >= != == <> < > =` < `+ -` < `* / % div mod`。単項は `+ - ! not`。数値は `FNUM`/`NUM`、真偽値は `true`/`false`、識別子は変数、括弧で優先順位を変更できます。
+- 式の解析後、`NwccExprRoot()` が式木 (`NwccExprNode*`) を返します。`NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` は数値評価を行い、未定義変数・ゼロ除算・未知の演算子で `err` を 1 にします。変数表は `NwccExprVarSet` / `NwccExprVarGet` / `NwccExprVarsClear` で操作し、`NwccExprReset()` はビルダの状態を初期化します。
+- ビルダ補助 (生成規則から使用): `NwccExprLeftSet`, `NwccExprLeftRestore`, `NwccExprSetOp`, `NwccExprCombine`, `NwccExprAtomNum`, `NwccExprAtomValue`, `NwccExprAtomVar`, `NwccExprUnaryPush`, `NwccExprUnaryWrap`, `NwccExprUnaryRoom`。
+- 式木のノード種別: `NWCC_EXPR_NUM`, `NWCC_EXPR_VAR`, `NWCC_EXPR_UNARY`, `NWCC_EXPR_BINARY`。`%`/`mod` は整数剰余、`&&`/`||` は両辺を評価します（短絡評価なし）。
+
 ## 6. 実行時 API
 
 生成コードから呼び出せる主な関数です。
@@ -338,6 +348,26 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `NwccGetErrorMsg()` | 記録した最適なエラーメッセージを返す |
 | `NwccResetErrors()` | エラー記録とコミットカウンタを初期化する |
 | `NwccAddLineComment(s)` / `NwccResetLexerConfig()` | 追加の行コメント記号を登録/初期化する |
+
+### 6.1 共通言語支援 (`nwcclex.n`)
+
+| 関数 / 型 | 意味 |
+|-----------|------|
+| `NwccKeyword(kw)` / `NwccKeywordPeek(kw)` | 空白を読み飛ばし、大小文字を無視してキーワード `kw` を照合する。成功で 0、失敗で -1。`NwccKeyword` は消費して `TOKEN` に `kw` を入れ、`Peek` は消費も `TOKEN` 更新もしない |
+| `NwccOpMatch(ops)` / `NwccOpPeek(ops)` | `NULL` 終端の演算子文字列配列から最長一致を探す。`NwccOpMatch` は消費して `TOKEN` に一致した演算子を入れる |
+| `NwccReadAll(fp, &len)` | ストリーム全体を読み込んだ `malloc` 済みバッファを返す |
+| `NwccSourceHooks` / `NwccRunSource(&hooks)` | ファイル実行と REPL (行を蓄積し `need_more` で継続判定、`run` で実行) を共通化したドライバ。`RdFp != stdin` なら `NwccReadAll` で読んで `RdFp` を閉じ `run` を呼ぶ |
+| `NwccTermRaw()` / `NwccTermRestore()` | 端末を非カノニカル・エコーなしにする / 元に戻す。終了時と SIGINT で自動復元 |
+| `NwccInkey()` | 非ブロックのキー入力。押されていれば文字コード、なければ -1.0 |
+| `NwccSleep(sec)` | 指定秒だけ停止する（割り込み時は残り時間を再実行） |
+| `NwccRandom()` | [0,1) の擬似乱数 (xorshift64*) |
+| `NwccClrScreen()` | 画面クリアとカーソルを左上へ移動 |
+| `NwccExprNode` / `NwccExprKind` / `NwccExprRoot()` | 共通式文法 `NwccExpr` が組み立てた式木とノード種別 |
+| `NwccExprEvalRoot(&err)` / `NwccExprValue(node, &err)` | 式木を数値評価する。エラー時は `err` を 1 にして 0.0 を返す |
+| `NwccExprVarSet(name, v)` / `NwccExprVarGet(name, &v)` / `NwccExprVarsClear()` | 式評価で参照する変数表の操作 |
+| `NwccExprReset()` | 式ビルダの状態 (根・左辺スタック・単項演算子スタック) を初期化する |
+
+式文法の詳細とビルダ補助関数は 5.1 節を参照してください。
 
 ## 7. エラー処理
 
@@ -437,6 +467,7 @@ Main = p:Pair </ fprintf(pr, "%ld\n", ((Node*)p)->x); /> Eof ;
 - `nwcc new <name>`: `<name>/<name>.n`, `Makefile`, `README.md` を生成。`make`, `make test` ですぐ動きます。
 - `nwcc -o out.c grammar.grammar`: 文法ファイル名の拡張子を問わず、出力先を明示できます。
 - `nwcc_rt.h`: アリーナ、AST ノード、動的値、REPL 継続判定 (`NwccReplNeedMore`)、優先順位表付き数式評価 (`NwccExprEval` / `NwccExprConfig`) を提供するヘッダオンリーライブラリ（C99/C++ 両対応）。
+- `nwcclex.n` の共通言語部品: 再利用 EBNF 式文法 `NwccExpr`、キーワード/演算子照合、ファイル/REPL ドライバ `NwccRunSource`、端末・乱数補助 (5.1 節・6.1 節)。
 
 ## 12. 著作権
 

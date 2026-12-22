@@ -46,6 +46,62 @@ typedef struct NwccSlice { char* ptr; int len; } NwccSlice;
 extern NwccSlice NwccSliceFromToken(void);
 extern void NwccSliceFree(NwccSlice* s);
 
+/* ---- common language-building helpers ---- */
+typedef enum {
+	NWCC_EXPR_NUM = 0,
+	NWCC_EXPR_VAR,
+	NWCC_EXPR_UNARY,
+	NWCC_EXPR_BINARY
+} NwccExprKind;
+
+typedef struct NwccExprNode {
+	int kind;
+	double num;
+	char* name;
+	struct NwccExprNode* left;
+	struct NwccExprNode* right;
+} NwccExprNode;
+
+typedef struct NwccSourceHooks {
+	void (*init)(void* ud);
+	int  (*need_more)(const char* buf, size_t len, void* ud);
+	void (*run)(char* buf, size_t len, void* ud);
+	void* ud;
+	const char* banner;
+	const char* prompt;
+} NwccSourceHooks;
+
+extern int   NwccKeyword(const char* kw);
+extern int   NwccKeywordPeek(const char* kw);
+extern int   NwccOpMatch(const char* const* ops);
+extern int   NwccOpPeek(const char* const* ops);
+extern char* NwccReadAll(FILE* fp, size_t* out_len);
+extern void  NwccRunSource(NwccSourceHooks* hooks);
+extern void  NwccTermRaw(void);
+extern void  NwccTermRestore(void);
+extern double NwccInkey(void);
+extern void  NwccSleep(double sec);
+extern double NwccRandom(void);
+extern void  NwccClrScreen(void);
+
+extern NwccExprNode* NwccExprRoot(void);
+extern void  NwccExprReset(void);
+extern void  NwccExprAtomNum(void);
+extern void  NwccExprAtomValue(double v);
+extern void  NwccExprAtomVar(void);
+extern void  NwccExprLeftSet(void);
+extern void  NwccExprLeftRestore(void);
+extern void  NwccExprSetOp(const char* op);
+extern void  NwccExprCombine(void);
+extern int   NwccExprUnaryRoom(void);
+extern void  NwccExprUnaryPush(const char* op);
+extern void  NwccExprUnaryWrap(void);
+extern void  NwccExprVarsClear(void);
+extern void  NwccExprVarSet(const char* name, double value);
+extern int   NwccExprVarGet(const char* name, double* out);
+extern double NwccExprValue(const NwccExprNode* n, int* err);
+extern double NwccExprEvalRoot(int* err);
+
 extern char OutputFileName[];
 
 extern int HEXNUM(void);

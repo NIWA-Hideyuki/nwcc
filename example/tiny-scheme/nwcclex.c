@@ -8,12 +8,38 @@ extern int ANY();
 extern int WRD();
 extern int NUM();
 extern int ID();
+extern int NwccExpr();
+extern int NwccExprOr();
+extern int NwccExprOrOp();
+extern int NwccExprAnd();
+extern int NwccExprAndOp();
+extern int NwccExprCmp();
+extern int NwccExprCmpOp();
+extern int NwccExprAdd();
+extern int NwccExprAddOp();
+extern int NwccExprMul();
+extern int NwccExprMulOp();
+extern int NwccExprUnary();
+extern int NwccExprUnaryOp();
+extern int NwccExprPrimary();
 
 /* NWCC_NO_ACTION_COMMIT */
 
 #include	<stdio.h>
 #include	<string.h>
 #include	<stdarg.h>
+#include	<stdlib.h>
+#include	<time.h>
+
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__STRICT_ANSI__)
+#include	<errno.h>
+#include	<unistd.h>
+#include	<signal.h>
+#include	<sys/types.h>
+#include	<sys/select.h>
+#include	<sys/time.h>
+#include	<termios.h>
+#endif
 
 
 char	TOKEN[TOKEN_LEN];
@@ -262,6 +288,620 @@ void NwccSliceFree(NwccSlice* s)
 		s->ptr = NULL;
 		s->len = 0;
 	}
+}
+
+/* ---- common language-building helpers ------------------------------------ */
+
+/* Case-insensitive keyword match at the current position (after SkipSpace). */
+static int NwccKeywordAt(const char* kw)
+{
+	size_t i, n;
+	unsigned char last;
+
+	if (kw == NULL || kw[0] == '\0') return -1;
+	n = strlen(kw);
+	for (i = 0; i < n; i++) {
+		int c = fgetc(RdFp);
+		if (c == EOF || tolower((unsigned char)c) != tolower((unsigned char)kw[i]))
+			return -1;
+	}
+	last = (unsigned char)kw[n - 1];
+	if (isalnum(last) || last == '_') {
+		int c = fgetc(RdFp);
+		if (c != EOF) {
+			if (isalnum((unsigned char)c) || c == '_') return -1;
+			ungetc(c, RdFp);
+		}
+	}
+	return 0;
+}
+
+int NwccKeyword(const char* kw)
+{
+	long save;
+
+	if (kw == NULL || kw[0] == '\0') return -1;
+	save = FilePointSave();
+	SkipSpace();
+	if (NwccKeywordAt(kw) != 0) {
+		FilePointResume(save);
+		return -1;
+	}
+	strncpy(TOKEN, kw, TOKEN_LEN - 1);
+	TOKEN[TOKEN_LEN - 1] = '\0';
+	return 0;
+}
+
+int NwccKeywordPeek(const char* kw)
+{
+	long save;
+	int r;
+
+	if (kw == NULL || kw[0] == '\0') return -1;
+	save = FilePointSave();
+	SkipSpace();
+	r = NwccKeywordAt(kw);
+	FilePointResume(save);
+	return r;
+}
+
+/* Case-sensitive operator match at the current position. */
+static int NwccOpAt(const char* op, size_t* out_len)
+{
+	size_t i, n;
+	unsigned char last;
+
+	if (op == NULL || op[0] == '\0') return -1;
+	n = strlen(op);
+	for (i = 0; i < n; i++) {
+		int c = fgetc(RdFp);
+		if (c == EOF || (char)c != op[i]) return -1;
+	}
+	last = (unsigned char)op[n - 1];
+	if (isalnum(last) || last == '_') {
+		int c = fgetc(RdFp);
+		if (c != EOF) {
+			if (isalnum((unsigned char)c) || c == '_') return -1;
+			ungetc(c, RdFp);
+		}
+	}
+	if (out_len != NULL) *out_len = n;
+	return 0;
+}
+
+static const char* NwccOpsFind(const char* const* ops, long base, size_t* out_len)
+{
+	const char* best = NULL;
+	size_t bestlen = 0;
+	int i;
+
+	for (i = 0; ops[i] != NULL; i++) {
+		size_t len = 0;
+		FilePointResume(base);
+		if (NwccOpAt(ops[i], &len) == 0 && len > bestlen) {
+			best = ops[i];
+			bestlen = len;
+		}
+	}
+	FilePointResume(base);
+	if (out_len != NULL) *out_len = bestlen;
+	return best;
+}
+
+int NwccOpMatch(const char* const* ops)
+{
+	long save, base;
+	size_t bestlen = 0;
+	const char* best;
+
+	if (ops == NULL || RdFp == NULL) return -1;
+	save = FilePointSave();
+	SkipSpace();
+	base = FilePointSave();
+	best = NwccOpsFind(ops, base, &bestlen);
+	if (best == NULL) {
+		FilePointResume(save);
+		return -1;
+	}
+	FilePointResume(base + (long)bestlen);
+	strncpy(TOKEN, best, TOKEN_LEN - 1);
+	TOKEN[TOKEN_LEN - 1] = '\0';
+	return 0;
+}
+
+int NwccOpPeek(const char* const* ops)
+{
+	long save, base;
+	const char* best;
+	size_t bestlen = 0;
+
+	if (ops == NULL || RdFp == NULL) return -1;
+	save = FilePointSave();
+	SkipSpace();
+	base = FilePointSave();
+	best = NwccOpsFind(ops, base, &bestlen);
+	FilePointResume(save);
+	return best != NULL ? 0 : -1;
+}
+
+/* Read the whole stream into a malloc'ed buffer. */
+char* NwccReadAll(FILE* fp, size_t* out_len)
+{
+	size_t cap = 4096, len = 0;
+	char* buf;
+
+	if (out_len != NULL) *out_len = 0;
+	if (fp == NULL) return NULL;
+	buf = (char*)malloc(cap);
+	if (buf == NULL) return NULL;
+	for (;;) {
+		size_t n;
+		if (len + 1 >= cap) {
+			char* nb = (char*)realloc(buf, cap * 2);
+			if (nb == NULL) { free(buf); return NULL; }
+			buf = nb;
+			cap *= 2;
+		}
+		n = fread(buf + len, 1, cap - len - 1, fp);
+		if (n == 0) break;
+		len += n;
+	}
+	buf[len] = '\0';
+	if (out_len != NULL) *out_len = len;
+	return buf;
+}
+
+/* Shared file/REPL driver used by interpreter examples. */
+void NwccRunSource(NwccSourceHooks* hooks)
+{
+	char* buf;
+	size_t len, cap;
+
+	if (hooks == NULL) return;
+	if (hooks->init != NULL) hooks->init(hooks->ud);
+
+	if (RdFp != NULL && RdFp != stdin) {
+		size_t n = 0;
+		buf = NwccReadAll(RdFp, &n);
+		fclose(RdFp);
+		RdFp = NULL;
+		if (buf != NULL && n > 0 && hooks->run != NULL)
+			hooks->run(buf, n, hooks->ud);
+		free(buf);
+		return;
+	}
+
+	if (hooks->banner != NULL) fputs(hooks->banner, stdout);
+	buf = NULL;
+	len = 0;
+	cap = 0;
+	for (;;) {
+		int c;
+
+		if (hooks->prompt != NULL) {
+			fputs(hooks->prompt, stdout);
+			fflush(stdout);
+		}
+		while ((c = fgetc(stdin)) != EOF) {
+			if (len + 2 > cap) {
+				size_t ncap = cap ? cap * 2 : 1024;
+				char* nb;
+				while (ncap < len + 2) ncap *= 2;
+				nb = (char*)realloc(buf, ncap);
+				if (nb == NULL) { free(buf); return; }
+				buf = nb;
+				cap = ncap;
+			}
+			buf[len++] = (char)c;
+			if (c == '\n') break;
+		}
+		if (buf != NULL) buf[len] = '\0';
+		if (c == EOF && len == 0) break;
+		if (hooks->need_more == NULL || !hooks->need_more(buf, len, hooks->ud)) {
+			if (hooks->run != NULL) hooks->run(buf, len, hooks->ud);
+			len = 0;
+			if (buf != NULL) buf[0] = '\0';
+		}
+		if (c == EOF) break;
+	}
+	if (len > 0 && hooks->run != NULL) hooks->run(buf, len, hooks->ud);
+	free(buf);
+	fputs("\n", stdout);
+}
+
+/* Terminal helpers (raw mode, non-blocking key, sleep, screen clear, PRNG). */
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__STRICT_ANSI__)
+static struct termios NwccTermOrig;
+static int NwccTermReady = 0;
+
+void NwccTermRestore(void)
+{
+	if (NwccTermReady) {
+		tcsetattr(STDIN_FILENO, TCSANOW, &NwccTermOrig);
+		NwccTermReady = 0;
+	}
+}
+
+static void NwccTermSigint(int sig)
+{
+	(void)sig;
+	NwccTermRestore();
+	signal(SIGINT, SIG_DFL);
+	raise(SIGINT);
+}
+
+void NwccTermRaw(void)
+{
+	struct termios t;
+
+	if (NwccTermReady || !isatty(STDIN_FILENO)) return;
+	if (tcgetattr(STDIN_FILENO, &NwccTermOrig) != 0) return;
+	t = NwccTermOrig;
+	t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+	t.c_cc[VMIN] = 0;
+	t.c_cc[VTIME] = 0;
+	if (tcsetattr(STDIN_FILENO, TCSANOW, &t) == 0) {
+		NwccTermReady = 1;
+		atexit(NwccTermRestore);
+		signal(SIGINT, NwccTermSigint);
+	}
+}
+
+double NwccInkey(void)
+{
+	int fd = STDIN_FILENO;
+	fd_set rds;
+	struct timeval tv;
+	struct termios oldt, t;
+	int have_old = 0;
+	unsigned char c = 0;
+	long r = -1;
+
+	NwccTermRaw();
+	if (isatty(fd) && tcgetattr(fd, &oldt) == 0) {
+		t = oldt;
+		t.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
+		t.c_cc[VMIN] = 0;
+		t.c_cc[VTIME] = 0;
+		if (tcsetattr(fd, TCSANOW, &t) == 0) have_old = 1;
+	}
+	FD_ZERO(&rds);
+	FD_SET(fd, &rds);
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+	if (select(fd + 1, &rds, NULL, NULL, &tv) > 0)
+		r = (long)read(fd, &c, 1);
+	if (have_old) tcsetattr(fd, TCSANOW, &oldt);
+	return r == 1 ? (double)c : -1.0;
+}
+
+void NwccSleep(double sec)
+{
+	struct timespec ts;
+	long long ns;
+
+	if (!(sec > 0.0)) return;
+	ns = (long long)(sec * 1000000000.0);
+	if (ns < 0) ns = 0;
+	ts.tv_sec = (time_t)(ns / 1000000000LL);
+	ts.tv_nsec = (long)(ns % 1000000000LL);
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+}
+#else
+void NwccTermRestore(void) { }
+void NwccTermRaw(void) { }
+double NwccInkey(void) { return -1.0; }
+void NwccSleep(double sec)
+{
+	clock_t start, now;
+
+	if (!(sec > 0.0)) return;
+	start = clock();
+	do {
+		now = clock();
+	} while (now != (clock_t)-1 &&
+	         (double)(now - start) / (double)CLOCKS_PER_SEC < sec);
+}
+#endif
+
+static unsigned long long NwccRngState = 0;
+
+double NwccRandom(void)
+{
+	unsigned long long z;
+
+	if (NwccRngState == 0) {
+		NwccRngState = 0x9e3779b97f4a7c15ULL;
+#if defined(__unix__) || defined(__APPLE__)
+		NwccRngState ^= (unsigned long long)time(NULL);
+#endif
+		NwccRngState ^= (unsigned long long)(unsigned long)&NwccRngState;
+		if (NwccRngState == 0) NwccRngState = 0x9e3779b97f4a7c15ULL;
+	}
+	z = (NwccRngState += 0x9e3779b97f4a7c15ULL);
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	z = z ^ (z >> 31);
+	return (double)(z >> 11) * (1.0 / 9007199254740992.0);
+}
+
+void NwccClrScreen(void)
+{
+	fputs("\033[2J\033[H", stdout);
+	fflush(stdout);
+}
+
+/* ---- reusable expression node builder / evaluator ----------------------- */
+#define NWCC_EXPR_MAX_STACK 4096
+#define NWCC_EXPR_MAX_UNARY 128
+
+static NwccExprNode* NwccExprCur = NULL;
+static NwccExprNode* NwccExprLeft = NULL;
+static NwccExprNode* NwccExprLeftStack[NWCC_EXPR_MAX_STACK];
+static const char* NwccExprOpStack[NWCC_EXPR_MAX_STACK];
+static int NwccExprLeftDepth = 0;
+static const char* NwccExprPendingOp = NULL;
+static const char* NwccExprUnaryStack[NWCC_EXPR_MAX_STACK];
+static int NwccExprUnaryDepth = 0;
+
+static NwccExprNode* NwccExprNewNode(int kind)
+{
+	NwccExprNode* n = (NwccExprNode*)calloc(1, sizeof(NwccExprNode));
+	if (n == NULL) ErrorStop("out of memory ");
+	n->kind = kind;
+	return n;
+}
+
+static char* NwccExprDup(const char* s)
+{
+	size_t len = strlen(s != NULL ? s : "");
+	char* p = (char*)malloc(len + 1);
+	if (p == NULL) ErrorStop("out of memory ");
+	memcpy(p, s != NULL ? s : "", len + 1);
+	return p;
+}
+
+void NwccExprReset(void)
+{
+	NwccExprCur = NULL;
+	NwccExprLeft = NULL;
+	NwccExprLeftDepth = 0;
+	NwccExprPendingOp = NULL;
+	NwccExprUnaryDepth = 0;
+}
+
+void NwccExprAtomNum(void)
+{
+	NwccExprNode* n = NwccExprNewNode(NWCC_EXPR_NUM);
+	n->num = strtod(TOKEN, NULL);
+	NwccExprCur = n;
+	NwccCommit();
+}
+
+void NwccExprAtomValue(double v)
+{
+	NwccExprNode* n = NwccExprNewNode(NWCC_EXPR_NUM);
+	n->num = v;
+	NwccExprCur = n;
+	NwccCommit();
+}
+
+void NwccExprAtomVar(void)
+{
+	NwccExprNode* n = NwccExprNewNode(NWCC_EXPR_VAR);
+	n->name = NwccExprDup(TOKEN);
+	NwccExprCur = n;
+	NwccCommit();
+}
+
+void NwccExprLeftSet(void)
+{
+	if (NwccExprLeftDepth >= NWCC_EXPR_MAX_STACK)
+		ErrorStop("expression nesting too deep ");
+	NwccExprLeftStack[NwccExprLeftDepth] = NwccExprLeft;
+	NwccExprOpStack[NwccExprLeftDepth] = NwccExprPendingOp;
+	NwccExprLeftDepth++;
+	NwccExprLeft = NwccExprCur;
+	NwccCommit();
+}
+
+void NwccExprLeftRestore(void)
+{
+	if (NwccExprLeftDepth > 0) {
+		NwccExprLeftDepth--;
+		NwccExprLeft = NwccExprLeftStack[NwccExprLeftDepth];
+		NwccExprPendingOp = NwccExprOpStack[NwccExprLeftDepth];
+	}
+	NwccCommit();
+}
+
+void NwccExprSetOp(const char* op)
+{
+	NwccExprPendingOp = op;
+	NwccCommit();
+}
+
+void NwccExprCombine(void)
+{
+	NwccExprNode* n;
+
+	if (NwccExprPendingOp == NULL) return;
+	n = NwccExprNewNode(NWCC_EXPR_BINARY);
+	n->name = NwccExprDup(NwccExprPendingOp);
+	n->left = NwccExprLeft;
+	n->right = NwccExprCur;
+	NwccExprCur = n;
+	NwccExprLeft = n;
+	NwccCommit();
+}
+
+int NwccExprUnaryRoom(void)
+{
+	return NwccExprUnaryDepth < NWCC_EXPR_MAX_UNARY ? 1 : 0;
+}
+
+void NwccExprUnaryPush(const char* op)
+{
+	if (NwccExprUnaryDepth >= NWCC_EXPR_MAX_STACK)
+		ErrorStop("expression nesting too deep ");
+	NwccExprUnaryStack[NwccExprUnaryDepth++] = op;
+	NwccCommit();
+}
+
+void NwccExprUnaryWrap(void)
+{
+	NwccExprNode* n;
+	const char* op;
+
+	if (NwccExprUnaryDepth <= 0) return;
+	op = NwccExprUnaryStack[--NwccExprUnaryDepth];
+	n = NwccExprNewNode(NWCC_EXPR_UNARY);
+	n->name = NwccExprDup(op);
+	n->left = NwccExprCur;
+	NwccExprCur = n;
+	NwccCommit();
+}
+
+NwccExprNode* NwccExprRoot(void)
+{
+	return NwccExprCur;
+}
+
+typedef struct NwccExprVar {
+	char* name;
+	double value;
+} NwccExprVar;
+
+static NwccExprVar* NwccExprVars = NULL;
+static int NwccExprNvars = 0;
+static int NwccExprVcap = 0;
+
+void NwccExprVarsClear(void)
+{
+	int i;
+
+	for (i = 0; i < NwccExprNvars; i++) free(NwccExprVars[i].name);
+	free(NwccExprVars);
+	NwccExprVars = NULL;
+	NwccExprNvars = 0;
+	NwccExprVcap = 0;
+}
+
+void NwccExprVarSet(const char* name, double value)
+{
+	int i;
+
+	if (name == NULL || name[0] == '\0') return;
+	for (i = 0; i < NwccExprNvars; i++) {
+		if (strcmp(NwccExprVars[i].name, name) == 0) {
+			NwccExprVars[i].value = value;
+			return;
+		}
+	}
+	if (NwccExprNvars >= NwccExprVcap) {
+		int ncap = NwccExprVcap ? NwccExprVcap * 2 : 32;
+		NwccExprVar* nv = (NwccExprVar*)realloc(NwccExprVars,
+			(size_t)ncap * sizeof(NwccExprVar));
+		if (nv == NULL) ErrorStop("out of memory ");
+		NwccExprVars = nv;
+		NwccExprVcap = ncap;
+	}
+	NwccExprVars[NwccExprNvars].name = NwccExprDup(name);
+	NwccExprVars[NwccExprNvars].value = value;
+	NwccExprNvars++;
+}
+
+int NwccExprVarGet(const char* name, double* out)
+{
+	int i;
+
+	if (name == NULL) return 0;
+	for (i = 0; i < NwccExprNvars; i++) {
+		if (strcmp(NwccExprVars[i].name, name) == 0) {
+			if (out != NULL) *out = NwccExprVars[i].value;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static double NwccExprEvalNode(const NwccExprNode* n, int* err)
+{
+	double a, b;
+	const char* op;
+
+	if (n == NULL) {
+		if (err != NULL) *err = 1;
+		return 0.0;
+	}
+	if (n->kind == NWCC_EXPR_NUM) return n->num;
+	if (n->kind == NWCC_EXPR_VAR) {
+		if (NwccExprVarGet(n->name, &a)) return a;
+		if (err != NULL) *err = 1;
+		return 0.0;
+	}
+	if (n->kind == NWCC_EXPR_UNARY) {
+		a = NwccExprEvalNode(n->left, err);
+		op = n->name != NULL ? n->name : "";
+		if (strcmp(op, "-") == 0) return -a;
+		if (strcmp(op, "+") == 0) return a;
+		if (strcmp(op, "!") == 0 || strcmp(op, "not") == 0)
+			return a == 0.0 ? 1.0 : 0.0;
+		if (err != NULL) *err = 1;
+		return 0.0;
+	}
+	if (n->kind == NWCC_EXPR_BINARY) {
+		a = NwccExprEvalNode(n->left, err);
+		b = NwccExprEvalNode(n->right, err);
+		op = n->name != NULL ? n->name : "";
+		if (strcmp(op, "+") == 0) return a + b;
+		if (strcmp(op, "-") == 0) return a - b;
+		if (strcmp(op, "*") == 0) return a * b;
+		if (strcmp(op, "/") == 0 || strcmp(op, "div") == 0) {
+			if (b == 0.0) {
+				if (err != NULL) *err = 1;
+				return 0.0;
+			}
+			return a / b;
+		}
+		if (strcmp(op, "%") == 0 || strcmp(op, "mod") == 0) {
+			long long ia = (long long)a;
+			long long ib = (long long)b;
+			if (ib == 0) {
+				if (err != NULL) *err = 1;
+				return 0.0;
+			}
+			return (double)(ia % ib);
+		}
+		if (strcmp(op, "<") == 0) return a < b ? 1.0 : 0.0;
+		if (strcmp(op, "<=") == 0) return a <= b ? 1.0 : 0.0;
+		if (strcmp(op, ">") == 0) return a > b ? 1.0 : 0.0;
+		if (strcmp(op, ">=") == 0) return a >= b ? 1.0 : 0.0;
+		if (strcmp(op, "==") == 0 || strcmp(op, "=") == 0)
+			return a == b ? 1.0 : 0.0;
+		if (strcmp(op, "!=") == 0 || strcmp(op, "<>") == 0)
+			return a != b ? 1.0 : 0.0;
+		if (strcmp(op, "&&") == 0 || strcmp(op, "and") == 0)
+			return (a != 0.0 && b != 0.0) ? 1.0 : 0.0;
+		if (strcmp(op, "||") == 0 || strcmp(op, "or") == 0)
+			return (a != 0.0 || b != 0.0) ? 1.0 : 0.0;
+		if (err != NULL) *err = 1;
+		return 0.0;
+	}
+	if (err != NULL) *err = 1;
+	return 0.0;
+}
+
+double NwccExprValue(const NwccExprNode* n, int* err)
+{
+	if (err != NULL) *err = 0;
+	return NwccExprEvalNode(n, err);
+}
+
+double NwccExprEvalRoot(int* err)
+{
+	if (err != NULL) *err = 0;
+	return NwccExprEvalNode(NwccExprCur, err);
 }
 
 long FilePointSave()
@@ -1338,6 +1978,895 @@ _nwcc_seq_end_7: ;
 }
 NwccDepthLeave();
 NwccTraceLeave("ID");
+return ErrorFlg;
+}
+
+int NwccExpr()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExpr");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprOr();
+ErrorFlg = NwccExprOr();
+MESG="NwccExprOr is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+}
+_nwcc_seq_end_9: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExpr");
+return ErrorFlg;
+}
+
+int NwccExprOr()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprOr");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprAnd();
+ErrorFlg = NwccExprAnd();
+MESG="NwccExprAnd is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprLeftSet(); 
+{
+int _nwcc_loop_hard_fail = 0;
+for (;;) {
+long _nwcc_loop_pos = FilePointSave();
+unsigned long _nwcc_loop_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprOrOp();
+ErrorFlg = NwccExprOrOp();
+MESG="NwccExprOrOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExprAnd();
+ErrorFlg = NwccExprAnd();
+MESG="NwccExprAnd is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_11; }
+ NwccExprCombine(); 
+}
+_nwcc_seq_end_11: ;
+}
+if (ErrorFlg) {
+ if (NwccCommitCount == _nwcc_loop_commit) {
+  FilePointResume(_nwcc_loop_pos);
+  ErrorFlg = 0; MESG = NULL;
+ } else {
+  _nwcc_loop_hard_fail = 1;
+ }
+ break;
+}
+if (FilePointSave() == _nwcc_loop_pos)
+ ErrorStop("endless loop occured");
+}
+if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_10; }
+ NwccExprLeftRestore(); 
+}
+_nwcc_seq_end_10: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprOr");
+return ErrorFlg;
+}
+
+int NwccExprOrOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprOrOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("||");
+MESG="\"||\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("||"); 
+}
+_nwcc_seq_end_12: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("or");
+MESG="\"or\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("or"); 
+}
+_nwcc_seq_end_13: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprOrOp");
+return ErrorFlg;
+}
+
+int NwccExprAnd()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprAnd");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprCmp();
+ErrorFlg = NwccExprCmp();
+MESG="NwccExprCmp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprLeftSet(); 
+{
+int _nwcc_loop_hard_fail = 0;
+for (;;) {
+long _nwcc_loop_pos = FilePointSave();
+unsigned long _nwcc_loop_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprAndOp();
+ErrorFlg = NwccExprAndOp();
+MESG="NwccExprAndOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExprCmp();
+ErrorFlg = NwccExprCmp();
+MESG="NwccExprCmp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_15; }
+ NwccExprCombine(); 
+}
+_nwcc_seq_end_15: ;
+}
+if (ErrorFlg) {
+ if (NwccCommitCount == _nwcc_loop_commit) {
+  FilePointResume(_nwcc_loop_pos);
+  ErrorFlg = 0; MESG = NULL;
+ } else {
+  _nwcc_loop_hard_fail = 1;
+ }
+ break;
+}
+if (FilePointSave() == _nwcc_loop_pos)
+ ErrorStop("endless loop occured");
+}
+if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_14; }
+ NwccExprLeftRestore(); 
+}
+_nwcc_seq_end_14: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprAnd");
+return ErrorFlg;
+}
+
+int NwccExprAndOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprAndOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("&&");
+MESG="\"&&\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("&&"); 
+}
+_nwcc_seq_end_16: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("and");
+MESG="\"and\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("and"); 
+}
+_nwcc_seq_end_17: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprAndOp");
+return ErrorFlg;
+}
+
+int NwccExprCmp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprCmp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprAdd();
+ErrorFlg = NwccExprAdd();
+MESG="NwccExprAdd is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprLeftSet(); 
+{
+long _nwcc_opt_pos = FilePointSave();
+unsigned long _nwcc_opt_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprCmpOp();
+ErrorFlg = NwccExprCmpOp();
+MESG="NwccExprCmpOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExprAdd();
+ErrorFlg = NwccExprAdd();
+MESG="NwccExprAdd is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_19; }
+ NwccExprCombine(); 
+}
+_nwcc_seq_end_19: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_opt_commit) {
+FilePointResume(_nwcc_opt_pos);
+ErrorFlg = 0; MESG = NULL;
+}
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_18; }
+ NwccExprLeftRestore(); 
+}
+_nwcc_seq_end_18: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprCmp");
+return ErrorFlg;
+}
+
+int NwccExprCmpOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprCmpOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("<=");
+MESG="\"<=\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("<="); 
+}
+_nwcc_seq_end_20: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP(">=");
+MESG="\">=\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp(">="); 
+}
+_nwcc_seq_end_21: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("!=");
+MESG="\"!=\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("!="); 
+}
+_nwcc_seq_end_22: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("==");
+MESG="\"==\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("=="); 
+}
+_nwcc_seq_end_23: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("<>");
+MESG="\"<>\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("<>"); 
+}
+_nwcc_seq_end_24: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("<");
+MESG="\"<\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("<"); 
+}
+_nwcc_seq_end_25: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP(">");
+MESG="\">\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp(">"); 
+}
+_nwcc_seq_end_26: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("=");
+MESG="\"=\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("="); 
+}
+_nwcc_seq_end_27: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprCmpOp");
+return ErrorFlg;
+}
+
+int NwccExprAdd()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprAdd");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprMul();
+ErrorFlg = NwccExprMul();
+MESG="NwccExprMul is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprLeftSet(); 
+{
+int _nwcc_loop_hard_fail = 0;
+for (;;) {
+long _nwcc_loop_pos = FilePointSave();
+unsigned long _nwcc_loop_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprAddOp();
+ErrorFlg = NwccExprAddOp();
+MESG="NwccExprAddOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExprMul();
+ErrorFlg = NwccExprMul();
+MESG="NwccExprMul is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_29; }
+ NwccExprCombine(); 
+}
+_nwcc_seq_end_29: ;
+}
+if (ErrorFlg) {
+ if (NwccCommitCount == _nwcc_loop_commit) {
+  FilePointResume(_nwcc_loop_pos);
+  ErrorFlg = 0; MESG = NULL;
+ } else {
+  _nwcc_loop_hard_fail = 1;
+ }
+ break;
+}
+if (FilePointSave() == _nwcc_loop_pos)
+ ErrorStop("endless loop occured");
+}
+if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_28; }
+ NwccExprLeftRestore(); 
+}
+_nwcc_seq_end_28: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprAdd");
+return ErrorFlg;
+}
+
+int NwccExprAddOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprAddOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("+");
+MESG="\"+\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("+"); 
+}
+_nwcc_seq_end_30: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("-");
+MESG="\"-\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("-"); 
+}
+_nwcc_seq_end_31: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprAddOp");
+return ErrorFlg;
+}
+
+int NwccExprMul()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprMul");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprUnary();
+ErrorFlg = NwccExprUnary();
+MESG="NwccExprUnary is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprLeftSet(); 
+{
+int _nwcc_loop_hard_fail = 0;
+for (;;) {
+long _nwcc_loop_pos = FilePointSave();
+unsigned long _nwcc_loop_commit = NwccCommitCount;
+ErrorFlg = 0; MESG = NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprMulOp();
+ErrorFlg = NwccExprMulOp();
+MESG="NwccExprMulOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExprUnary();
+ErrorFlg = NwccExprUnary();
+MESG="NwccExprUnary is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_33; }
+ NwccExprCombine(); 
+}
+_nwcc_seq_end_33: ;
+}
+if (ErrorFlg) {
+ if (NwccCommitCount == _nwcc_loop_commit) {
+  FilePointResume(_nwcc_loop_pos);
+  ErrorFlg = 0; MESG = NULL;
+ } else {
+  _nwcc_loop_hard_fail = 1;
+ }
+ break;
+}
+if (FilePointSave() == _nwcc_loop_pos)
+ ErrorStop("endless loop occured");
+}
+if (!_nwcc_loop_hard_fail) { ErrorFlg = 0; MESG = NULL; }
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_32; }
+ NwccExprLeftRestore(); 
+}
+_nwcc_seq_end_32: ;
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprMul");
+return ErrorFlg;
+}
+
+int NwccExprMulOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprMulOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("*");
+MESG="\"*\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("*"); 
+}
+_nwcc_seq_end_34: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("/");
+MESG="\"/\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("/"); 
+}
+_nwcc_seq_end_35: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("%");
+MESG="\"%\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("%"); 
+}
+_nwcc_seq_end_36: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("div");
+MESG="\"div\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("div"); 
+}
+_nwcc_seq_end_37: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("mod");
+MESG="\"mod\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprSetOp("mod"); 
+}
+_nwcc_seq_end_38: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprMulOp");
+return ErrorFlg;
+}
+
+int NwccExprUnary()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprUnary");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = !( NwccExprUnaryRoom() );
+if (ErrorFlg) { MESG = "semantic predicate failed "; NwccNoteError(MESG); }
+if(!ErrorFlg){
+extern int NwccExprUnaryOp();
+ErrorFlg = NwccExprUnaryOp();
+MESG="NwccExprUnaryOp is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_39; }
+extern int NwccExprUnary();
+ErrorFlg = NwccExprUnary();
+MESG="NwccExprUnary is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_39; }
+ NwccExprUnaryWrap(); 
+}
+_nwcc_seq_end_39: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+extern int NwccExprPrimary();
+ErrorFlg = NwccExprPrimary();
+MESG="NwccExprPrimary is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+}
+_nwcc_seq_end_40: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprUnary");
+return ErrorFlg;
+}
+
+int NwccExprUnaryOp()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprUnaryOp");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("+");
+MESG="\"+\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprUnaryPush("+"); 
+}
+_nwcc_seq_end_41: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("-");
+MESG="\"-\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprUnaryPush("-"); 
+}
+_nwcc_seq_end_42: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("!");
+MESG="\"!\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprUnaryPush("!"); 
+}
+_nwcc_seq_end_43: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("not");
+MESG="\"not\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprUnaryPush("!"); 
+}
+_nwcc_seq_end_44: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprUnaryOp");
+return ErrorFlg;
+}
+
+int NwccExprPrimary()
+{
+NwccDepthEnter();
+NwccTraceEnter("NwccExprPrimary");
+ErrorFlg = 0;
+MESG=NULL;
+{
+long _nwcc_alt_pos = FilePointSave();
+unsigned long _nwcc_alt_commit = NwccCommitCount;
+ErrorFlg=0; MESG=NULL;
+extern int FNUM();
+ErrorFlg = FNUM();
+MESG="FNUM is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprAtomNum(); 
+}
+_nwcc_seq_end_45: ;
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+extern int NUM();
+ErrorFlg = NUM();
+MESG="NUM is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprAtomNum(); 
+}
+_nwcc_seq_end_46: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("true");
+MESG="\"true\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprAtomValue(1.0); 
+}
+_nwcc_seq_end_47: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("false");
+MESG="\"false\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprAtomValue(0.0); 
+}
+_nwcc_seq_end_48: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+extern int ID();
+ErrorFlg = ID();
+MESG="ID is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+ NwccExprAtomVar(); 
+}
+_nwcc_seq_end_49: ;
+}
+if (ErrorFlg && NwccCommitCount == _nwcc_alt_commit) {
+FilePointResume(_nwcc_alt_pos);
+ErrorFlg=0; MESG=NULL;
+ErrorFlg = COMP("(");
+MESG="\"(\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if(!ErrorFlg){
+extern int NwccExpr();
+ErrorFlg = NwccExpr();
+MESG="NwccExpr is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_50; }
+ErrorFlg = COMP(")");
+MESG="\")\" is missing ";
+if (ErrorFlg) {
+NwccNoteError(MESG);
+}
+if (ErrorFlg) { NwccNoteError(MESG); goto _nwcc_seq_end_50; }
+}
+_nwcc_seq_end_50: ;
+}
+}
+NwccDepthLeave();
+NwccTraceLeave("NwccExprPrimary");
 return ErrorFlg;
 }
 
