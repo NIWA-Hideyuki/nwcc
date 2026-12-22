@@ -13,7 +13,7 @@ The former BASIC-to-C compiler grammar is preserved as `tiny-basic-compiler.n`.
 make
 ```
 
-(If no Makefile is present, build manually:)
+(Manual build:)
 
 ```sh
 ../../nwcc tiny-basic.n
@@ -84,8 +84,9 @@ make -C games shoot-c   # シューティングゲーム (コンパイラ経由)
 The full EBNF derived from the `.n` rules is in `tiny-basic.md`. The lexer/parser
 helpers and AST matchers live in `basic_runtime.h` / `basic_runtime.c`; the
 grammar itself is in `tiny-basic.n`. `Suffix bas;` gives an empty output suffix,
-so no output file is created and the REPL patch in `nwcclex.c` (`argc == 1`) can
-read from stdin.
+so no output file is created. The generated parser driver starts the REPL when
+invoked with no arguments (`RdFp = stdin`, `NwccIsRepl = 1`), and `BkMain()`
+handles line input and continuation detection.
 
 ## Notes
 

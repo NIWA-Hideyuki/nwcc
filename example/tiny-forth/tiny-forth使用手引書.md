@@ -47,7 +47,7 @@ tiny-forth.n (EBNF)  --(nwcc)-->  パーサ  --(アクション)-->  実行ノ�
 
 - C++ コンパイラ (`g++` 推奨)
 - `make`
-- このリポジトリの nwcc バイナリ (`nwcc/nwcc` が既定)
+- このリポジトリの nwcc バイナリ (`../../nwcc` が既定)
 
 ### 2.2 ビルド
 
@@ -283,7 +283,7 @@ variable b
 
 **論理・ビット**: `and` `or` `xor` `invert` `not` `lshift` `rshift`
 
-`/mod` は `( a b -- 剰余 商 )` で、商が先にスタックに積まれます。
+`/mod` は `( a b -- 剰余 商 )` で、商がスタックの先頭に来ます。
 
 ```forth
 7 3 /mod . . cr     ( 2 と 1 )
@@ -618,6 +618,7 @@ count_up
 `err_recovery.4th` の例:
 
 ```forth
+( エラー復帰のテスト: エラー後も行単位で継続する )
 undefined-word
 1 . cr
 1 2 + drop drop drop
@@ -687,9 +688,10 @@ example/tiny-forth/
 ├── tiny-forth            # インタプリタの実行バイナリ
 ├── tf_runtime.c          # 解釈ランタイム (スタック/プリミティブ/REPL)
 ├── tf_runtime.h          # ランタイムの宣言
-├── nwcclex.c             # nwcc ランタイム (REPL 起動のために一部変更)
+├── nwcclex.c             # nwcc ランタイム (生成コードのドライバが REPL を起動)
 ├── nwcclex.h
 ├── nwcc.h
+├── nwcc_rt.h             # 再利用ランタイムのコピー
 ├── Makefile              # ビルドとテスト
 ├── run_tests.sh          # テストスクリプト
 ├── README.md             # ビルド/使い方の要約

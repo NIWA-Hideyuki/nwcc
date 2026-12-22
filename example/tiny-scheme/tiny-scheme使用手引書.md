@@ -17,7 +17,7 @@ make
 ./tiny-scheme             # 対話型 REPL を起動（Ctrl-D で終了）
 ```
 
-- 引数は 0 個（REPL）または 1 個（`.scm` ファイル）です。
+- 通常の引数は 0 個（REPL）または 1 個（`.scm` ファイル）です。生成パーサ共通の `-o` / `-` / `--trace` も利用できます。
 - 評価結果の `display`/`write` 出力は標準出力へ出力されます。
 - `Suffix scm;`（出力サフィックスなし）のため、入力ファイルと同じ名前の出力ファイルは作成されません。
 - ファイル実行時、カレントディレクトリに `init.scm` があれば起動時に自動ロードします。
@@ -56,7 +56,7 @@ make
 
 ### 3.4 真偽値の扱い
 
-`#f` と空リストと `#f` のみ偽。その他は真（`0` や `""` も真）。
+`#f` と空リストのみ偽。その他は真（`0` や `""` も真）。
 
 ## 4. 特殊形式
 
@@ -189,6 +189,9 @@ make
 ## 8. 配布物
 
 - `tiny-scheme.n`: nwcc 文法ファイル
-- `ts_runtime.c`: ランタイム（組み込み手続き含む）
-- `nwcclex.c`, `nwcc.h`, `nwcclex.h`: nwcc 生成ランタイム
-- `hello.scm`, `testall.scm`: サンプル / テスト
+- `ts_runtime.c` / `ts_runtime.h`: ランタイム（評価器・組み込み手続き含む）
+- `ts_parser.c` / `ts_parser.h`: トークンマッチャと AST 構築アクション
+- `nwcclex.c`, `nwcc.h`, `nwcclex.h`, `nwcc_rt.h`: nwcc 生成ランタイム / 再利用ヘッダ
+- `Makefile`: ビルドとテスト
+- `hello.scm`, `testall.scm`, `feats.scm`, `inkey.scm`: サンプル / テスト
+- `games/`: ゲームと `shooter.md`

@@ -82,8 +82,9 @@ output against `tests/*.expected`. All 14 tests pass, including `err_recovery`
 
 - `tiny-forth.n`: nwcc grammar (EBNF rules + `</ ... />` actions that build the AST)
 - `tf_runtime.c`: interpreter runtime (stack, primitives, tokenizer, AST, REPL)
-- `nwcclex.c` / `nwcclex.h` / `nwcc.h`: nwcc runtime. `nwcclex.c` is patched
-  locally so that a no-argument invocation starts the REPL (`RdFp = stdin`).
+- `nwcclex.c` / `nwcclex.h` / `nwcc.h` / `nwcc_rt.h`: nwcc runtime copies. The
+  generated parser driver starts the REPL for no-argument invocations
+  (`RdFp = stdin`); no local patches are needed.
 - `tiny-forth使用手引書.md`: user manual (Japanese)
 - `tiny-forth仕様書.md`: language spec (Japanese)
 - `tiny-forth-ebnf.txt`: EBNF excerpt

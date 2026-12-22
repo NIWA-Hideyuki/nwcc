@@ -65,9 +65,9 @@ Entry = ... ;
 - 組み込み字句に `HEXNUM`（0x...）、`BINNUM`（0b...）を追加。
 - `nwcc new <name>` で `.n`・Makefile・README の雛形を生成します。`nwcc -o out.c grammar.grammar` のように任意拡張子の文法ファイルを扱えます。
 - 再利用ヘッダ `nwcc_rt.h` にアリーナ、AST ノード、動的値、REPL 継続判定、演算子優先順位付き数式評価器を同梱しています。
-- 実行時ライブラリ `nwcclex.n` に共通言語部品を同梱しています: 呼び出すだけで優先順位付きの式を読める EBNF 規則 `NwccExpr`、大小無視キーワード照合 `NwccKeyword`、最長一致の演算子照合 `NwccOpMatch`、ファイル/REPL 共通ドライバ `NwccRunSource`、端末・乱数補助 (`NwccTermRaw` / `NwccInkey` / `NwccSleep` / `NwccRandom`)。
+- 実行時ライブラリ `nwcclex.n` に共通言語部品を同梱しています: 呼び出すだけで優先順位付きの式を読める EBNF 規則 `NwccExpr`、大小無視キーワード照合 `NwccKeyword`、最長一致の演算子照合 `NwccOpMatch`、ファイル/REPL 共通ドライバ `NwccRunSource`、端末・乱数補助 (`NwccTermRaw` / `NwccTermRestore` / `NwccInkey` / `NwccSleep` / `NwccRandom` / `NwccClrScreen`)。
 
-詳細は `docs/nwcc仕様書.md` を参照してください。
+詳細は `docs/nwcc仕様書.md` と `docs/nwcc使用手引書.md` を参照してください。
 
 ## 例
 
@@ -98,7 +98,7 @@ make
 
 ### Tiny Scheme interpreter (`example/tiny-scheme/`)
 
-Scheme インタプリタです。実行本体は `ts_runtime.c` にあり、生成されるパーサは薄い文法ファイルのみです。
+Scheme インタプリタです。実行本体は `ts_runtime.c`、トークン処理と AST 構築は `ts_parser.c` にあり、生成されるパーサは薄い文法ファイルのみです。
 
 ```sh
 cd example/tiny-scheme

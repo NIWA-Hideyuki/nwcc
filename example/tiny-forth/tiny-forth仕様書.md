@@ -41,6 +41,7 @@ example/tiny-forth/
 ├── nwcclex.c             # nwcc 生成ランタイム
 ├── nwcclex.h
 ├── nwcc.h
+├── nwcc_rt.h
 ├── Makefile
 ├── run_tests.sh          # テストスクリプト
 ├── README.md             # ビルド・使い方の要約
@@ -62,13 +63,14 @@ cd example/tiny-forth
 make
 ```
 
-Makefile が無い場合は手動で:
+手動でビルドする場合は:
 
 ```
 ../../nwcc tiny-forth.n
 g++ -c -g tiny-forth.c -o tiny-forth.o
 g++ -c -g nwcclex.c -o nwcclex.o
-g++ -o tiny-forth tiny-forth.o nwcclex.o
+g++ -c -g tf_runtime.c -o tf_runtime.o
+g++ -o tiny-forth tiny-forth.o nwcclex.o tf_runtime.o
 ```
 
 ### 2.2 実行
@@ -412,6 +414,7 @@ s" abc" type cr
 | `2*` / `2/` | `( a -- 2a )` | 2 倍 / 2 割る |
 | `mod` | `( a b -- a mod b )` | 剰余 |
 | `/mod` | `( a b -- 剰余 商 )` | 商と剰余 |
+| `sqrt` | `( a -- √a )` | 平方根 |
 
 ### 4.2 比較
 
@@ -426,20 +429,12 @@ s" abc" type cr
 | ワード | 効果 | 説明 |
 |--------|------|------|
 | `and` / `or` / `xor` | `( a b -- a∧b )` | ビット単位の論理演算 |
-| `invert` | `( a -- ~a )` | ビット反転 |
+| `invert` / `not` | `( a -- ~a )` | ビット反転 (`not` は `invert` の別名) |
 | `lshift` / `rshift` | `( a n -- a<<n )` | シフト |
 
-### 4.4 メモリ（簡易）
+### 4.4 変数アクセス
 
-| ワード | 効果 | 説明 |
-|--------|------|------|
-| `@` / `!` | `( addr -- val )` / `( val addr -- )` | メモリ読み書き（`addr` は実質 `double*`） |
-| `+!` | `( n addr -- )` | メモリに加算 |
-| `here` | `( -- addr )` | 確保済みメモリの先頭 |
-| `allot` | `( n -- )` | n バイト確保 |
-| `cells` / `cell+` | `( n -- n*8 )` / `( addr -- addr+8 )` | セルサイズ（`double` = 8 バイト） |
-| `fill` | `( addr len c -- )` | 埋める |
-| `erase` | `( addr len -- )` | 0 で埋める |
+変数の読み書きは `name @` / `name !` / `name +!` を使います（3.8 節参照）。`here` / `allot` / `cells` / `cell+` / `fill` / `erase` といった Forth のメモリ確保ワードは実装されていません。
 
 ### 4.5 制御・定義
 
@@ -558,7 +553,10 @@ abs 0 < if ." negative" else ." nonnegative" fi cr
 ```sh
 cd example/tiny-forth
 ../../nwcc tiny-forth.n          # 入力: tiny-forth.n（*.4th ではない）
-g++ -o tiny-forth tiny-forth.c nwcclex.o
+g++ -c -g tiny-forth.c -o tiny-forth.o
+g++ -c -g nwcclex.c -o nwcclex.o
+g++ -c -g tf_runtime.c -o tf_runtime.o
+g++ -o tiny-forth tiny-forth.o nwcclex.o tf_runtime.o
 ./tiny-forth                     # REPL
 ./tiny-forth input.4th           # ファイル実行
 ```
@@ -578,7 +576,7 @@ make test
 diff tests/$base.expected tests/$base.out
 ```
 
-`err_recovery` も行単位復帰が有効なので照合対象です (12/12 パス)。
+`err_recovery` も行単位復帰が有効なので照合対象です (14/14 パス)。
 
 ### 6.4 ノードとアクション
 
@@ -596,6 +594,8 @@ diff tests/$base.expected tests/$base.out
 
 `[ ]` 内の式は、EBNF の `arithmetic_expression` → `logic_or` → `logic_and` → `comparison` → `additive` → `term` → `unary` → `primary` 各規則が再帰下降でパースし、`TfExpr` を組み立てます。`or` / `and` / `not` は論理演算、比較は `OP_*` に変換されます。
 
+## 7. 制限・注意
+
 - 数値はすべて `double` です。有理数・複素数・多倍長整数はありません。
 - 整数の精度は 2^53（約 9 × 10^15）までです。
 - 文字列長は 4096 バイトまでです。
@@ -610,7 +610,7 @@ diff tests/$base.expected tests/$base.out
 
 - `tiny-forth.n`: nwcc 文法ファイル (EBNF + AST 構築アクション)
 - `tf_runtime.c`: 解釈ランタイム（スタック・プリミティブ・トークナイザ・REPL）
-- `nwcclex.c`, `nwcclex.h`, `nwcc.h`: nwcc 生成ランタイム (`nwcclex.c` は REPL 起動のため一部変更)
+- `nwcclex.c`, `nwcclex.h`, `nwcc.h`, `nwcc_rt.h`: nwcc 生成ランタイム (ローカル変更なし)
 - `hello.4th`, `fib.4th`: サンプル
 - `tests/*.4th`, `tests/*.expected`: テストスイート
 - `run_tests.sh`: テスト実行スクリプト
@@ -647,3 +647,5 @@ make test
 | `comment.4th` | `( ... )` コメント |
 | `misc.4th` | ワード名の大小、`spaces`、`emit`、`.s`、`/mod` |
 | `err_recovery.4th` | エラー時に行をスキップして継続すること（`err_` で始まるテストはエラーも照合） |
+| `feats.4th` | `rnd` / `clr` / `sleep` / `\e` の動作確認 |
+| `inkey.4th` | 非ブロックキー入力（キーがなければ -1） |

@@ -23,7 +23,7 @@ tiny-basic  (REPL: 終わるには EOF / Ctrl-D)
 2
 ```
 
-`Suffix bas;`（出力サフィックスなし）のため出力ファイルは作られません。`nwcclex.c` の `argc == 1` 分岐で `RdFp = stdin` を設定し、`basic_runtime.c` の `BkMain()` が行入力と継続判定を担います。
+`Suffix bas;`（出力サフィックスなし）のため出力ファイルは作られません。生成コードのドライバが引数なしのとき `RdFp = stdin` / `pr = stdout` / `NwccIsRepl = 1` を設定し、`basic_runtime.c` の `BkMain()` が行入力と継続判定を担います。
 
 ## 2. 表記法
 

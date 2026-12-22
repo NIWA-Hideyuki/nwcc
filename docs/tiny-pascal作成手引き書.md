@@ -54,7 +54,7 @@ tiny-pascal は次の 2 つの層を組み合わせています。
 1. **EBNF 規則による骨格**（`tiny-pascal.n` の後半）
    - `Program`, `Block`, `Compound`, `IfStmt`, `WhileStmt`, `Expr`, `SimpleExpr`, `Term`, `Factor` など
    - 規則の間に `</ fprintf(pr, ...); />` アクションを置き、C の骨格（`int main`, `if (...) {`, `} else {`, 演算子など）を出力する。
-2. **先頭アクションの C ヘルパ関数**（`tiny-pascal.n` の 1〜319 行目）
+2. **先頭アクションの C ヘルパ関数**（`tiny-pascal.n` の 1〜320 行目）
    - 先頭アクション `</ ... />` は生成パーサのファイルスコープに展開される。
    - 複雑な字句・構文（宣言、代入先の先読み、Pascal 文字列、配列、文のディスパッチ）を C 関数として実装する。
    - 生成される規則関数（`int Compound(void)` など）を C 側から呼び出すためのプロトタイプもここに書く。
@@ -94,6 +94,7 @@ tiny-pascal.n        # 文法定義 + 先頭アクション（C ヘルパ）
 tiny-pascal.c        # nwcc が生成（ビルド時に生成される）
 nwcclex.c / .h       # nwcc 実行時ライブラリのコピー
 nwcc.h               # 実行時ヘッダのコピー
+nwcc_rt.h            # 再利用ランタイムのコピー
 hello.pas            # 最小サンプル
 Makefile
 README.md
@@ -257,7 +258,7 @@ Factor     = "not" Factor | "true" | "false" | "rnd" | "inkey"
 
 以下は `tiny-pascal.n` の実際の構造に沿った説明です。
 
-### 5.1 先頭アクション（`tiny-pascal.n:1-319`）
+### 5.1 先頭アクション（`tiny-pascal.n:1-320`）
 
 先頭アクションは生成される `tiny-pascal.c` のファイルスコープに展開されます。ここに置くもの:
 
@@ -303,7 +304,7 @@ static int g_pas_narrays = 0;
 
 名前から下限 `lo` を引くために使います。配列宣言時に `PaAdd(name, lo, hi)` で登録し、`VarRef` で `PaFind(name)` により下限を取得します。
 
-### 5.2 `Program` 規則（`tiny-pascal.n:324-328`）
+### 5.2 `Program` 規則（`tiny-pascal.n:324-393`）
 
 ```text
 Program = "program" ID ";"
@@ -320,7 +321,7 @@ Program = "program" ID ";"
 - 出力 C の `main` の引数は `void`。プログラム名 `ID` は読み飛ばすだけで出力しません。
 - `Program` の先頭で `_bk_rng` の初期化（`time(NULL)` を混ぜる）を行い、`_bk_rnd()` が毎回同じ列にならないようにしています。
 
-### 5.3 `Block` / `Declarations` / `Compound` / `Statement`（`tiny-pascal.n:330-341`）
+### 5.3 `Block` / `Declarations` / `Compound` / `Statement`（`tiny-pascal.n:395-406`）
 
 ```text
 Block = Declarations
@@ -398,7 +399,7 @@ WhileStmt = "while" </ fprintf(pr, "  while ("); />
 
 これらは `ParseStatement()` の `PeekKeyword` で判定し、`COMP("...")` でキーワードを消費してから C を出力します。
 
-### 5.5 式と演算子の変換（`tiny-pascal.n:373-409`）
+### 5.5 式と演算子の変換（`tiny-pascal.n:443-486`）
 
 規則の階層:
 

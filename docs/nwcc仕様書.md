@@ -7,7 +7,7 @@ nwcc は、`.n` ファイルに記述した構文規則から C/C++ の再帰下
 主な特徴:
 
 - 文法定義は EBNF 風の記法で記述します。
-- 生成コードは C++ としてコンパイルします (`g++`)。
+- 生成コードは既定で C++ (`g++`) 向けですが、`Target C;` で C99 コンパイラでもビルドできるコードを出力します。
 - 字句解析ルーチンと実行時ライブラリは `nwcclex.c` / `nwcclex.h` が提供します。
 - 解析エラーは行番号付きで報告されます。
 
@@ -32,18 +32,23 @@ nwcc は、`.n` ファイルに記述した構文規則から C/C++ の再帰下
 nwcc/
 ├── Makefile
 ├── README.md
+├── LICENSE
+├── NOTICE
 ├── nwcc.n          # nwcc 自身の文法
 ├── nwcclex.n       # 字句解析・実行時ライブラリの文法
-├── nwcc.c          # nwcc.n から生成される C++ コード
-├── nwcclex.c       # nwcclex.n から生成される C++ コード
+├── nwcc.c          # nwcc.n から生成されるコード
+├── nwcclex.c       # nwcclex.n から生成されるコード
 ├── nwcc.h
 ├── nwcclex.h
+├── nwcc_rt.h       # 再利用ランタイム（ヘッダオンリー）
 ├── bin/
-│   ├── nwcc        # Linux 実行ファイル
-│   └── nwcc.exe    # Windows 実行ファイル (事前ビルド)
+│   └── nwcc        # Linux 実行ファイル (make でコピー)
 ├── docs/
-│   └── nwcc仕様書.md
-└── example/        # tiny-basic / tiny-forth / tiny-pascal / tiny-scheme
+│   ├── nwcc仕様書.md
+│   ├── nwcc使用手引書.md
+│   └── tiny-pascal作成手引き書.md
+├── example/        # tiny-basic / tiny-forth / tiny-pascal / tiny-scheme
+└── tests/          # run_tests.sh / Makefile（回帰テスト）
 ```
 
 ## 3. ビルドと実行
@@ -121,7 +126,7 @@ Entry = ... ;
 - `RdFp`: 入力ファイルの `FILE*`
 - `TOKEN`: 直近の字句 (`char` 配列)
 - `tokenPt`: `TOKEN` の書き込み位置
-- `Char`: 直近に読み込んだ文字
+- `Char`: 内部変数（`nwcclex.c` で定義。ヘッダに宣言がないためアクションからは直接参照できません）
 - `ErrorFlg`: エラー状態 (0 = 成功)
 - `MESG`: エラーメッセージ
 
@@ -301,6 +306,7 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 | `N` | 数字 1 文字 |
 | `SPACE` | 空白文字 1 文字 |
 | `STRINGS` | クォート文字列 (`'...'` または `"..."`)。内容を `TOKEN` に格納 (クォートは除く。コメント記号や `/>` もそのまま格納) |
+| `CSTRINGS` | C の文字列・文字リテラル (`'...'` または `"..."`)。C のエスケープシーケンス (改行・タブ・16 進など) を解釈して `TOKEN` に格納 (クォートは除く) |
 | `CR` | 行末まで空白を消費 (改行を含む) |
 | `C` | 1 文字読み込み (`Char` に格納) |
 | `Eof` | 入力の残りが空白とコメントのみなら成功 (EOF) |
@@ -378,12 +384,11 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 
 ## 8. 生成コードの構造
 
-- 先頭には常に標準ヘッダ (`stdio.h`, `ctype.h`, `string.h`, `stdlib.h`, `iostream`, `fstream`, `string`, `vector`, `map`) と `nwcc.h`, `nwcclex.h` の include が出力されます。
-- その直後に全非終端のプロトタイプ (`extern int 規則名();`) が自動出力されるため、先頭アクションの C 関数から後方の規則を呼べます。
-- ユーザーの先頭アクションは、書かれている場合はその直後に挿入されます。
+- 先頭には標準ヘッダと `nwcc.h`, `nwcclex.h` の include が出力されます。既定 (`Target C;` なし) では `stdio.h`, `ctype.h`, `string.h`, `stdlib.h` に加えて C++ 用の `iostream`, `fstream`, `string`, `vector`, `map` も含み、`Target C;` では C 標準ヘッダ (`stdio.h`, `ctype.h`, `string.h`, `stdlib.h`) のみです。
+- その直後に非型付き非終端のプロトタイプ (`extern int 規則名();`) が自動出力され、続いてユーザーの先頭アクション、その後ろに型付き規則のプロトタイプが挿入されます。先頭アクションの C 関数から後方の規則を呼べます。
 - `Suffix` 宣言により `InputSuffix` / `OutputSuffix` が定義されます (単体パーサでは必要。`nwcclex.n` のような実行時モジュールでは省略可)。
 - `Syntax` 宣言により `NwccMain()` が生成されます (同上)。
-- 各非終端定義ごとに `int <名前>()` 関数が生成され、再帰の深さを監視する `NwccDepthGuard` と `--trace` 用の `NwccRuleTrace` を持ちます。
+- 各非終端定義ごとに `int <名前>()` 関数が生成され、再帰の深さを監視する `NwccDepthEnter`/`NwccDepthLeave` と `--trace` 用の `NwccTraceEnter`/`NwccTraceLeave` 呼び出しを持ちます (`NwccDepthGuard`/`NwccRuleTrace` は C++ 互換用に `nwcclex.h` の `#ifdef __cplusplus` 内に残っています)。
 - 実行時の `main()` は `Syntax` 宣言がある文法の生成コード側に出力され、`-o` / `-` / `--trace` を処理して `NwccMain()` を呼びます。`OutputSuffix` が空文字列かつ引数なしのときは `RdFp = stdin`, `pr = stdout`, `NwccIsRepl = 1` で REPL 動作します。`nwcclex.c` は実行時ライブラリ専用で `main` を含みません。
 
 ## 9. 既知の制約・注意点
@@ -400,10 +405,10 @@ S = "a" </! fprintf(stderr, "FAILED A\n"); /> ;
 - `STRINGS` はエスケープシーケンスを処理しません。
 - 文字列リテラルマッチ (`COMP`) は単語境界を検査するため、識別子の一部としてのマッチは失敗します (例: `"a"` は `"ab"` の先頭にマッチしない)。
 - ループの終了検出はファイル位置の変化に基づきます。入力位置が進まない成功ループはエラーになります。
-- `ErrorStop` はプロセスを終了するため、以降の処理は実行されません。出力ファイルは閉じられますが削除されません。
+- `ErrorStop` はプロセスを終了するため、以降の処理は実行されません。出力ファイルは閉じられ、`OutputFileName` が設定されていれば削除されます。
 - 生成パーサの再帰呼び出しが深すぎる場合は `too deep nesting` エラーで終了します (スタックオーバーフロー防止)。
 - 文法ファイルが空 (規則が 1 つもない) の場合は `no grammar rules` エラーになります。
-- 生成コードは C++ (`g++`) でコンパイルする前提です。
+- 既定の生成コードは C++ (`g++`) 向けです。`Target C;` を付けると C99 コンパイラ (`cc -std=c99` など) でもビルドできます。
 - `TOKEN` は入力バイト列を格納する `char` 配列です。`fgetc` の 1 バイト単位で `SetToken` に渡るため、UTF-8 も Shift-JIS も 1 バイトずつ格納されます (`SetToken` 自体は 256 以上の値を 2 バイトに分割して格納できます)。
 
 ## 10. 使用例

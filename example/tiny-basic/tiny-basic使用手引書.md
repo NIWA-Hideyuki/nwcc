@@ -931,9 +931,10 @@ example/tiny-basic/
 ├── tiny-basic            # インタプリタの実行バイナリ
 ├── basic_runtime.c       # 解釈ランタイム (値/配列/AST/実行/REPL)
 ├── basic_runtime.h       # マッチャ・アクションの宣言
-├── nwcclex.c             # nwcc ランタイム (REPL 起動のため一部変更)
+├── nwcclex.c             # nwcc ランタイム (生成コードのドライバが REPL を起動)
 ├── nwcclex.h
 ├── nwcc.h
+├── nwcc_rt.h             # 再利用ランタイムのコピー
 ├── Makefile              # ビルド
 ├── README.md             # ビルド/使い方の要約
 ├── tiny-basic.md         # EBNF による言語仕様
