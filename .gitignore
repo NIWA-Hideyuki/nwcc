@@ -1,6 +1,7 @@
 *.o
 /nwcc
 /bin/*
+!/bin/.gitkeep
 *.log
 *~
 example/tiny-basic/tiny-basic
